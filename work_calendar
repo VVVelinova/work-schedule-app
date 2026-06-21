@@ -1,0 +1,2304 @@
+from dataclasses import dataclass, field
+from datetime import date, datetime, time, timedelta
+from typing import List, Dict, Optional, Any, Set, Tuple
+from html import escape
+import calendar as pycalendar
+import os
+import webbrowser
+import json
+import csv
+
+
+TIME_OFF_KINDS = {"vacation", "sick", "birthday_leave", "day_off", "unpaid_leave"}
+LEAVE_KIND_LABELS = {
+    "vacation": "Платен отпуск",
+    "sick": "Болничен",
+    "birthday_leave": "Рожден ден",
+    "day_off": "Почивен ден",
+    "unpaid_leave": "Неплатен отпуск",
+}
+SUPPORT_SHIFT_NAMES = ["Home Office", "Business Trip", "Training", "Admin Day", "Client Meetings"]
+ADMIN_USERNAME = "Planora"
+ADMIN_PASSWORD = "PL654321"
+UNIT_NAME = "Team Operations"
+REPORT_YEAR = 2026
+REPORT_MONTH = 6
+WORK_SHIFT_SLOTS = ["Morning Shift", "Intermediate Shift", "Night Shift"]
+CALENDAR_STATUS_NAMES = [
+    "Vacation",
+    "Sick Leave",
+    "Training",
+    "Business Trip",
+    "Remote Work",
+    "Overtime",
+    "On Call",
+    "Holiday",
+    "Day Off",
+    "Unassigned",
+    "Unavailable",
+]
+
+HIDDEN_LANDING_STATUS_LABELS = {
+    "Admin Day",
+    "Holiday",
+    "On Call",
+    "Overtime",
+    "Remote Work",
+    "Unassigned",
+    "Unavailable",
+}
+
+
+def month_bounds(d: date) -> tuple[date, date]:
+    next_month = (d.replace(day=28) + timedelta(days=4)).replace(day=1)
+    return d.replace(day=1), next_month - timedelta(days=1)
+
+
+def default_shift_definition(name: str) -> "ShiftDefinition":
+    normalized = name.strip().lower()
+    presets: Dict[str, Dict[str, Any]] = {
+        "morning shift": {"label": "Morning Shift", "start_time": "07:00", "end_time": "15:00", "color": "#f5d547", "capacity": 2},
+        "morning": {"label": "Morning Shift", "start_time": "07:00", "end_time": "15:00", "color": "#f5d547", "capacity": 2},
+        "day": {"label": "Morning Shift", "start_time": "07:00", "end_time": "15:00", "color": "#f5d547", "capacity": 2},
+        "first": {"label": "Morning Shift", "start_time": "07:00", "end_time": "15:00", "color": "#f5d547", "capacity": 2},
+        "first shift": {"label": "Morning Shift", "start_time": "07:00", "end_time": "15:00", "color": "#f5d547", "capacity": 2},
+        "първа": {"label": "Morning Shift", "start_time": "07:00", "end_time": "15:00", "color": "#f5d547", "capacity": 2},
+        "intermediate shift": {"label": "Intermediate Shift", "start_time": "11:00", "end_time": "19:00", "color": "#49A067", "capacity": 2},
+        "intermediate": {"label": "Intermediate Shift", "start_time": "11:00", "end_time": "19:00", "color": "#49A067", "capacity": 2},
+        "middle": {"label": "Intermediate Shift", "start_time": "11:00", "end_time": "19:00", "color": "#49A067", "capacity": 2},
+        "afternoon": {"label": "Intermediate Shift", "start_time": "11:00", "end_time": "19:00", "color": "#49A067", "capacity": 2},
+        "междинна": {"label": "Intermediate Shift", "start_time": "11:00", "end_time": "19:00", "color": "#49A067", "capacity": 2},
+        "night shift": {"label": "Night Shift", "start_time": "15:00", "end_time": "23:00", "color": "#84AAE6", "capacity": 2},
+        "night": {"label": "Night Shift", "start_time": "15:00", "end_time": "23:00", "color": "#84AAE6", "capacity": 2},
+        "нощна": {"label": "Night Shift", "start_time": "15:00", "end_time": "23:00", "color": "#84AAE6", "capacity": 2},
+        "training": {"label": "Training", "start_time": "09:00", "end_time": "17:00", "color": "#CDB4DB", "capacity": 2},
+        "business trip": {"label": "Business Trip", "start_time": "09:00", "end_time": "17:00", "color": "#D4A373", "capacity": 2},
+        "commandировка": {"label": "Business Trip", "start_time": "09:00", "end_time": "17:00", "color": "#D4A373", "capacity": 2},
+        "remote work": {"label": "Remote Work", "start_time": "08:00", "end_time": "16:00", "color": "#90E0EF", "capacity": 2},
+        "home office": {"label": "Home Office", "start_time": "08:00", "end_time": "16:00", "color": "#90E0EF", "capacity": 2},
+        "хоум офис": {"label": "Home Office", "start_time": "08:00", "end_time": "16:00", "color": "#90E0EF", "capacity": 2},
+        "overtime": {"label": "Overtime", "start_time": None, "end_time": None, "color": "#74C69D", "capacity": 2},
+        "on call": {"label": "On Call", "start_time": None, "end_time": None, "color": "#F28482", "capacity": 2},
+        "vacation": {"label": "Vacation", "start_time": None, "end_time": None, "color": "#FF8FA3", "capacity": 0},
+        "sick leave": {"label": "Sick Leave", "start_time": None, "end_time": None, "color": "#FFB4A2", "capacity": 0},
+        "sick": {"label": "Sick Leave", "start_time": None, "end_time": None, "color": "#FFB4A2", "capacity": 0},
+        "holiday": {"label": "Holiday", "start_time": None, "end_time": None, "color": "#ADB5BD", "capacity": 0},
+        "day off": {"label": "Day Off", "start_time": None, "end_time": None, "color": "#F1F3F5", "capacity": 0},
+        "unassigned": {"label": "Unassigned", "start_time": None, "end_time": None, "color": "#CBD5E1", "capacity": 0},
+        "unavailable": {"label": "Unavailable", "start_time": None, "end_time": None, "color": "#6C757D", "capacity": 0},
+        "birthday leave": {"label": "Birthday Day", "start_time": None, "end_time": None, "color": "#F9C74F", "capacity": 0},
+        "bday": {"label": "Birthday Day", "start_time": None, "end_time": None, "color": "#F9C74F", "capacity": 0},
+        "event": {"label": "Event", "start_time": None, "end_time": None, "color": "#8ECAE6", "capacity": 0},
+        "other event": {"label": "Event", "start_time": None, "end_time": None, "color": "#8ECAE6", "capacity": 0},
+    }
+    preset = presets.get(normalized)
+    if preset:
+        return ShiftDefinition(name=name, **preset)
+    return ShiftDefinition(name=name, label=name, start_time=None, end_time=None, color="#b0b7c3", capacity=1)
+
+
+@dataclass
+class Leave:
+    start: date
+    end: date
+    reason: str
+    kind: str = "vacation"
+
+    def normalized_kind(self) -> str:
+        return self.kind.strip().lower().replace(" ", "_")
+
+    def display_kind(self) -> str:
+        return LEAVE_KIND_LABELS.get(self.normalized_kind(), self.kind.replace("_", " ").title())
+
+    def blocks_assignment(self) -> bool:
+        return self.normalized_kind() in TIME_OFF_KINDS or self.normalized_kind() in {"event", "other_event"}
+
+    def includes(self, d: date) -> bool:
+        return self.start <= d <= self.end
+
+    def label(self) -> str:
+        kind_label = self.display_kind()
+        return f"{kind_label}: {self.reason}" if self.reason else kind_label
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {"start": self.start.isoformat(), "end": self.end.isoformat(), "reason": self.reason, "kind": self.kind}
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "Leave":
+        return cls(start=date.fromisoformat(data["start"]), end=date.fromisoformat(data["end"]), reason=data["reason"], kind=data.get("kind", "vacation"))
+
+
+@dataclass
+class ManualRequest:
+    id: str
+    person_id: str
+    person_name: str
+    unit_name: str
+    kind: str
+    start: date
+    end: date
+    reason: str = ""
+    status: str = "pending"
+    reviewed_by: Optional[str] = None
+    reviewed_at: Optional[str] = None
+
+    def normalized_kind(self) -> str:
+        return self.kind.strip().lower().replace(" ", "_")
+
+    def display_kind(self) -> str:
+        labels = {
+            "vacation": "Отпуска",
+            "remote": "Хоум офис",
+            "sick": "Болничен",
+            "business_trip": "Командировка",
+            "training": "Обучение",
+        }
+        return labels.get(self.normalized_kind(), self.kind.replace("_", " ").title())
+
+    def status_label(self) -> str:
+        labels = {"pending": "Подадена", "approved": "Одобрена", "rejected": "Отказана"}
+        return labels.get(self.status, self.status.title())
+
+    def range_label(self) -> str:
+        return self.start.isoformat() if self.start == self.end else f"{self.start.isoformat()} - {self.end.isoformat()}"
+
+    def applies_to(self, d: date) -> bool:
+        return self.start <= d <= self.end
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "id": self.id,
+            "person_id": self.person_id,
+            "person_name": self.person_name,
+            "unit_name": self.unit_name,
+            "kind": self.kind,
+            "start": self.start.isoformat(),
+            "end": self.end.isoformat(),
+            "reason": self.reason,
+            "status": self.status,
+            "reviewed_by": self.reviewed_by,
+            "reviewed_at": self.reviewed_at,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "ManualRequest":
+        return cls(
+            id=data["id"],
+            person_id=data["person_id"],
+            person_name=data["person_name"],
+            unit_name=data.get("unit_name", ""),
+            kind=data.get("kind", "vacation"),
+            start=date.fromisoformat(data["start"]),
+            end=date.fromisoformat(data["end"]),
+            reason=data.get("reason", ""),
+            status=data.get("status", "pending"),
+            reviewed_by=data.get("reviewed_by"),
+            reviewed_at=data.get("reviewed_at"),
+        )
+
+
+@dataclass
+class Person:
+    id: str
+    name: str
+    unit: Optional[str] = None
+    username: Optional[str] = None
+    password: Optional[str] = None
+    birthday: Optional[date] = None
+    leaves: List[Leave] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        if not self.username:
+            self.username = self.id
+        if not self.password:
+            self.password = f"{self.id}@Planora"
+
+    def add_leave(self, start: date, end: date, reason: str, kind: str = "vacation") -> None:
+        self.leaves.append(Leave(start=start, end=end, reason=reason, kind=kind))
+
+    def is_unavailable(self, d: date) -> Optional[str]:
+        for leave in self.leaves:
+            if leave.includes(d):
+                return leave.label()
+        return None
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "id": self.id,
+            "name": self.name,
+            "unit": self.unit,
+            "username": self.username,
+            "password": self.password,
+            "birthday": self.birthday.isoformat() if self.birthday else None,
+            "leaves": [l.to_dict() for l in self.leaves],
+        }
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "Person":
+        leaves = [Leave.from_dict(ld) for ld in data.get("leaves", [])]
+        birthday_raw = data.get("birthday")
+        return cls(
+            id=data["id"],
+            name=data["name"],
+            unit=data.get("unit"),
+            username=data.get("username"),
+            password=data.get("password"),
+            birthday=date.fromisoformat(birthday_raw) if birthday_raw else None,
+            leaves=leaves,
+        )
+
+
+@dataclass
+class ShiftAssignment:
+    date: date
+    shift: str
+    person_id: Optional[str] = None
+    person_ids: List[str] = field(default_factory=list)
+    status: str = "unassigned"
+    hours: float = 0.0
+    notes: str = ""
+
+    def __post_init__(self) -> None:
+        if not self.person_ids and self.person_id:
+            self.person_ids = [self.person_id]
+        if self.person_ids and self.person_id is None:
+            self.person_id = self.person_ids[0]
+
+    def primary_person_id(self) -> Optional[str]:
+        return self.person_id or (self.person_ids[0] if self.person_ids else None)
+
+    def assigned_count(self) -> int:
+        return len(self.person_ids)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "date": self.date.isoformat(),
+            "shift": self.shift,
+            "person_id": self.primary_person_id(),
+            "person_ids": list(self.person_ids),
+            "status": self.status,
+            "hours": self.hours,
+            "notes": self.notes,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "ShiftAssignment":
+        person_ids = data.get("person_ids", [])
+        person_id = data.get("person_id")
+        if not person_ids and person_id:
+            person_ids = [person_id]
+        return cls(
+            date=date.fromisoformat(data["date"]),
+            shift=data["shift"],
+            person_id=person_id,
+            person_ids=person_ids,
+            status=data["status"],
+            hours=float(data.get("hours", 0.0)),
+            notes=data.get("notes", ""),
+        )
+
+
+@dataclass
+class Shift:
+    name: str
+    start_time: Optional[str] = None
+    end_time: Optional[str] = None
+    color: str = "#395990"
+    label: Optional[str] = None
+    capacity: int = 1
+
+    def __post_init__(self) -> None:
+        if self.label is None:
+            self.label = self.name
+
+    def duration_hours(self) -> float:
+        if not self.start_time or not self.end_time:
+            return 0.0
+        start_dt = datetime.strptime(self.start_time, "%H:%M")
+        end_dt = datetime.strptime(self.end_time, "%H:%M")
+        minutes = int((end_dt - start_dt).total_seconds() // 60)
+        if minutes < 0:
+            minutes += 24 * 60
+        return round(minutes / 60.0, 2)
+
+    def time_window(self) -> str:
+        if self.start_time and self.end_time:
+            return f"{self.start_time}-{self.end_time}"
+        return ""
+
+    def display_label(self) -> str:
+        if self.time_window():
+            return f"{self.label} ({self.time_window()})"
+        return str(self.label)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "name": self.name,
+            "start_time": self.start_time,
+            "end_time": self.end_time,
+            "color": self.color,
+            "label": self.label,
+            "capacity": self.capacity,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "Shift":
+        return cls(
+            name=data["name"],
+            start_time=data.get("start_time"),
+            end_time=data.get("end_time"),
+            color=data.get("color", "#b0b7c3"),
+            label=data.get("label"),
+            capacity=int(data.get("capacity", 1)),
+        )
+
+
+ShiftDefinition = Shift
+
+# Predefined shifts (as requested)
+SHIFTS: List[Shift] = [
+    Shift(name="Morning", start_time="07:00", end_time="15:00", color="#FFE066", label="Morning", capacity=1),
+    Shift(name="Intermediate", start_time="11:00", end_time="19:00", color="#49A067", label="Intermediate", capacity=1),
+    Shift(name="Night", start_time="15:00", end_time="23:00", color="#84AAE6", label="Night", capacity=1),
+    Shift(name="Vacation", start_time=None, end_time=None, color="#FF8FA3", label="Vacation", capacity=0),
+    Shift(name="Sick Leave", start_time=None, end_time=None, color="#FFB4A2", label="Sick Leave", capacity=0),
+    Shift(name="Training", start_time="09:00", end_time="17:00", color="#CDB4DB", label="Training", capacity=1),
+    Shift(name="Business Trip", start_time="09:00", end_time="17:00", color="#D4A373", label="Business Trip", capacity=1),
+    Shift(name="Home Office", start_time="08:00", end_time="16:00", color="#90E0EF", label="Home Office", capacity=1),
+    Shift(name="Admin Day", start_time="09:00", end_time="17:00", color="#A8DADC", label="Admin Day", capacity=1),
+    Shift(name="Client Meetings", start_time="09:00", end_time="17:00", color="#FFD6A5", label="Client Meetings", capacity=1),
+    Shift(name="Half Day", start_time="08:00", end_time="12:00", color="#FFC8DD", label="Half Day", capacity=1),
+    Shift(name="Overtime", start_time=None, end_time=None, color="#74C69D", label="Overtime", capacity=1),
+    Shift(name="On Call", start_time=None, end_time=None, color="#F28482", label="On Call", capacity=1),
+    Shift(name="Holiday", start_time=None, end_time=None, color="#ADB5BD", label="Holiday", capacity=0),
+    Shift(name="Birthday Day", start_time=None, end_time=None, color="#F9C74F", label="Birthday Day", capacity=0),
+    Shift(name="Day Off", start_time=None, end_time=None, color="#F1F3F5", label="Day Off", capacity=0),
+    Shift(name="Unavailable", start_time=None, end_time=None, color="#6C757D", label="Unavailable", capacity=0),
+]
+
+
+@dataclass
+class UnitSchedule:
+    unit_name: str
+    staff: List[Person] = field(default_factory=list)
+    shifts: List[str] = field(default_factory=lambda: list(WORK_SHIFT_SLOTS))
+    shift_definitions: Dict[str, ShiftDefinition] = field(default_factory=dict)
+    rotation_order: List[str] = field(default_factory=list)
+    start_rotation_index_per_shift: Dict[str, int] = field(default_factory=dict)
+    assignments: Dict[str, Dict[str, ShiftAssignment]] = field(default_factory=dict)
+    monthly_min_hours_per_person: Optional[float] = None
+    max_people_on_vacation_per_day: int = 2
+    support_shift_rotation: List[str] = field(default_factory=lambda: list(SUPPORT_SHIFT_NAMES))
+
+    def ensure_shift_definitions(self) -> None:
+        for shift in self.shifts:
+            if shift not in self.shift_definitions:
+                self.shift_definitions[shift] = default_shift_definition(shift)
+
+    def ensure_rotation_order(self) -> None:
+        self.ensure_shift_definitions()
+        if not self.rotation_order:
+            self.rotation_order = [p.id for p in self.staff]
+        for shift in self.shifts:
+            if shift not in self.start_rotation_index_per_shift:
+                self.start_rotation_index_per_shift[shift] = 0
+
+    def find_person(self, person_id: str) -> Optional[Person]:
+        for p in self.staff:
+            if p.id == person_id:
+                return p
+        return None
+
+    def add_person(self, person: Person) -> None:
+        self.staff.append(person)
+        if person.id not in self.rotation_order:
+            self.rotation_order.append(person.id)
+
+    def add_people(self, people: List[Person]) -> None:
+        for person in people:
+            self.add_person(person)
+
+    def shift_definition(self, shift: str) -> ShiftDefinition:
+        if shift not in self.shift_definitions:
+            self.shift_definitions[shift] = default_shift_definition(shift)
+        return self.shift_definitions[shift]
+
+    def ordered_shift_names_for_day(self, day_map: Dict[str, ShiftAssignment]) -> List[str]:
+        extra_shifts = sorted(name for name in day_map.keys() if name not in self.shifts)
+        return list(self.shifts) + extra_shifts
+
+    def approved_vacation_person_ids(self, d: date) -> List[str]:
+        ordered_ids = list(self.rotation_order) if self.rotation_order else [person.id for person in self.staff]
+        known_ids = set(ordered_ids)
+        ordered_ids.extend(person.id for person in self.staff if person.id not in known_ids)
+        requested: List[str] = []
+        for person_id in ordered_ids:
+            person = self.find_person(person_id)
+            if person is None:
+                continue
+            if any(leave.includes(d) and leave.normalized_kind() == "vacation" for leave in person.leaves):
+                requested.append(person_id)
+        return requested[: self.max_people_on_vacation_per_day]
+
+    def leave_status_for_person(self, person_id: str, d: date) -> Tuple[Optional[Leave], bool]:
+        person = self.find_person(person_id)
+        if person is None:
+            return None, False
+        for leave in person.leaves:
+            if not leave.includes(d):
+                continue
+            if leave.normalized_kind() == "vacation":
+                return leave, person_id in self.approved_vacation_person_ids(d)
+            return leave, True
+        return None, False
+
+    def approved_leave_for_person(self, person_id: str, d: date) -> Optional[Leave]:
+        leave, approved = self.leave_status_for_person(person_id, d)
+        if leave and approved:
+            return leave
+        return None
+
+    def ensure_birthday_leaves(self, start: date, end: date) -> None:
+        for person in self.staff:
+            if not person.birthday:
+                continue
+            try:
+                birthday_this_year = date(start.year, person.birthday.month, person.birthday.day)
+            except ValueError:
+                continue
+            if birthday_this_year < start or birthday_this_year > end:
+                continue
+            already_exists = any(
+                leave.includes(birthday_this_year) and leave.normalized_kind() == "birthday_leave"
+                for leave in person.leaves
+            )
+            if not already_exists:
+                person.add_leave(birthday_this_year, birthday_this_year, "birthday leave", kind="birthday_leave")
+
+    def target_monthly_hours(self, start: date, end: date, holidays: Set[date]) -> float:
+        if self.monthly_min_hours_per_person is not None:
+            return float(self.monthly_min_hours_per_person)
+        workdays = 0
+        current = start
+        while current <= end:
+            workdays += 1
+            current += timedelta(days=1)
+        return float(workdays * 8)
+
+    def person_total_hours(self, person_id: str) -> float:
+        total_hours = 0.0
+        for day_map in self.assignments.values():
+            for shift_name, assignment in day_map.items():
+                if assignment.status not in {"assigned", "partial"} or person_id not in assignment.person_ids:
+                    continue
+                total_hours += self.shift_definition(shift_name).duration_hours()
+        return round(total_hours, 2)
+
+    def person_has_assignment(self, person_id: str, d: date) -> bool:
+        day_map = self.assignments.get(d.isoformat(), {})
+        for assignment in day_map.values():
+            if person_id in assignment.person_ids and assignment.status in {"assigned", "partial"}:
+                return True
+        return False
+
+    def next_support_shift_name(self, day_map: Dict[str, ShiftAssignment], offset: int) -> str:
+        for index in range(len(self.support_shift_rotation)):
+            candidate = self.support_shift_rotation[(offset + index) % len(self.support_shift_rotation)]
+            if candidate not in day_map:
+                return candidate
+        extra_name = f"Support Slot {len([name for name in day_map if name.startswith('Support Slot')]) + 1}"
+        self.shift_definition(extra_name)
+        return extra_name
+
+    def ensure_daily_home_office(self, day_map: Dict[str, ShiftAssignment], target_date: date) -> None:
+        for shift_name, assignment in day_map.items():
+            if assignment.status not in {"assigned", "partial"}:
+                continue
+            normalized_shift = shift_name.strip().lower()
+            if normalized_shift in {"home office", "remote work", "хоум офис"}:
+                return
+            if self.shift_definition(shift_name).label == "Remote Work":
+                return
+
+        assigned_ids = {pid for assignment in day_map.values() if assignment for pid in assignment.person_ids}
+        chosen: Optional[str] = None
+        for pid in self.rotation_order:
+            if pid in assigned_ids:
+                continue
+            if self.approved_leave_for_person(pid, target_date) is None:
+                chosen = pid
+                break
+        if chosen is None:
+            return
+
+        shift_name = "Home Office"
+        definition = self.shift_definition(shift_name)
+        day_map[shift_name] = ShiftAssignment(
+            date=target_date,
+            shift=shift_name,
+            person_id=chosen,
+            person_ids=[chosen],
+            status="assigned",
+            hours=definition.duration_hours(),
+            notes="Auto-added to ensure daily Home Office coverage",
+        )
+
+    def fill_monthly_minimum_hours(self, start: date, end: date, holidays: Set[date]) -> None:
+        target_hours = self.target_monthly_hours(start, end, holidays)
+        support_offset = 0
+        for person_id in self.rotation_order:
+            deficit = round(target_hours - self.person_total_hours(person_id), 2)
+            if deficit <= 0:
+                continue
+            candidate_dates: List[date] = []
+            current = start
+            while current <= end:
+                if self.person_has_assignment(person_id, current):
+                    current += timedelta(days=1)
+                    continue
+                if self.approved_leave_for_person(person_id, current) is not None:
+                    current += timedelta(days=1)
+                    continue
+                candidate_dates.append(current)
+                current += timedelta(days=1)
+            candidate_dates.sort()
+            for target_date in candidate_dates:
+                if deficit <= 0:
+                    break
+                date_key = target_date.isoformat()
+                day_map = self.assignments.setdefault(date_key, {})
+                shift_name = self.next_support_shift_name(day_map, support_offset)
+                definition = self.shift_definition(shift_name)
+                if definition.duration_hours() <= 0:
+                    continue
+                day_map[shift_name] = ShiftAssignment(
+                    date=target_date,
+                    shift=shift_name,
+                    person_id=person_id,
+                    person_ids=[person_id],
+                    status="assigned",
+                    hours=definition.duration_hours(),
+                    notes="Auto-filled to reach monthly minimum hours",
+                )
+                support_offset += 1
+                deficit = round(deficit - definition.duration_hours(), 2)
+
+    def assign_range(self, start: date, end: date, holidays: Optional[Set[date]] = None) -> None:
+        if holidays is None:
+            holidays = set()
+        self.ensure_birthday_leaves(start, end)
+        self.ensure_rotation_order()
+        self.assignments = {}
+        if not self.rotation_order:
+            d = start
+            while d <= end:
+                date_key = d.isoformat()
+                self.assignments[date_key] = {
+                    s: ShiftAssignment(date=d, shift=s, person_id=None, person_ids=[], status="unassigned", hours=0.0)
+                    for s in self.shifts
+                }
+                d += timedelta(days=1)
+            return
+        rotation_len = len(self.rotation_order)
+        current_index_per_shift: Dict[str, int] = {shift: self.start_rotation_index_per_shift.get(shift, 0) for shift in self.shifts}
+        d = start
+        while d <= end:
+            date_key = d.isoformat()
+            self.assignments[date_key] = {}
+            assigned_today: Set[str] = set()
+            for shift in self.shifts:
+                definition = self.shift_definition(shift)
+                start_idx = current_index_per_shift.get(shift, 0) % rotation_len
+                assigned_person_ids: List[str] = []
+                conflicts: List[str] = []
+                checked = 0
+                while checked < rotation_len and len(assigned_person_ids) < definition.capacity:
+                    candidate_id = self.rotation_order[(start_idx + checked) % rotation_len]
+                    candidate = self.find_person(candidate_id)
+                    checked += 1
+                    if candidate is None:
+                        conflicts.append(f"Missing staff record: {candidate_id}")
+                        continue
+                    if candidate_id in assigned_today:
+                        conflicts.append(f"{candidate.name} already assigned another shift on {d.isoformat()}")
+                        continue
+                    approved_leave = self.approved_leave_for_person(candidate_id, d)
+                    if approved_leave is not None and approved_leave.blocks_assignment():
+                        conflicts.append(f"{candidate.name} unavailable: {approved_leave.label()}")
+                        continue
+                    assigned_person_ids.append(candidate_id)
+                    assigned_today.add(candidate_id)
+                current_index_per_shift[shift] = (start_idx + checked) % rotation_len
+                if not assigned_person_ids:
+                    status = "unassigned"
+                elif len(assigned_person_ids) < definition.capacity:
+                    status = "partial"
+                else:
+                    status = "assigned"
+                self.assignments[date_key][shift] = ShiftAssignment(
+                    date=d,
+                    shift=shift,
+                    person_id=assigned_person_ids[0] if assigned_person_ids else None,
+                    person_ids=assigned_person_ids,
+                    status=status,
+                    hours=definition.duration_hours() if assigned_person_ids else 0.0,
+                )
+            d += timedelta(days=1)
+        for shift in self.shifts:
+            self.start_rotation_index_per_shift[shift] = current_index_per_shift.get(shift, 0)
+        # Ensure each day has at least one assigned staff across all shifts
+        for date_key, day_map in list(self.assignments.items()):
+            if all(assignment.status in {"holiday", "day_off"} for assignment in day_map.values()):
+                continue
+            total_assigned = sum(len(a.person_ids) for a in day_map.values() if a)
+            if total_assigned == 0:
+                target_date = date.fromisoformat(date_key)
+                found: Optional[str] = None
+                for pid in self.rotation_order:
+                    p = self.find_person(pid)
+                    if p is None:
+                        continue
+                    if self.approved_leave_for_person(pid, target_date) is None:
+                        found = pid
+                        break
+                if not found and self.rotation_order:
+                    found = self.rotation_order[0]
+                if found:
+                    # assign to first shift with available capacity
+                    for shift in self.shifts:
+                        definition = self.shift_definition(shift)
+                        assignment = day_map.get(shift)
+                        if assignment is None:
+                            day_map[shift] = ShiftAssignment(date=target_date, shift=shift, person_id=found, person_ids=[found], status="assigned", hours=definition.duration_hours())
+                            break
+                        else:
+                            if assignment.assigned_count() < definition.capacity:
+                                assignment.person_ids.append(found)
+                                assignment.person_id = assignment.person_ids[0]
+                                assignment.status = "assigned"
+                                assignment.hours = definition.duration_hours()
+                                # force-assigned without conflict flag
+                                break
+            # Ensure that if a morning/day shift has staff but the corresponding night shift has none, add a Night person
+            morning_shift = None
+            night_shift = None
+            for s in self.shifts:
+                ln = s.lower()
+                if ln in ("day", "morning", "morning shift", "first", "първа", "first shift") and morning_shift is None:
+                    morning_shift = s
+                if ln in ("night", "night shift", "нощна", "нощ") and night_shift is None:
+                    night_shift = s
+            if morning_shift and night_shift:
+                morning_assigned = day_map.get(morning_shift)
+                night_assigned = day_map.get(night_shift)
+                if morning_assigned and len(morning_assigned.person_ids) > 0 and (not night_assigned or len(night_assigned.person_ids) == 0):
+                    # find available person not already assigned that day
+                    assigned_ids = {pid for lst in [a.person_ids for a in day_map.values() if a] for pid in lst}
+                    target_date = date.fromisoformat(date_key)
+                    chosen: Optional[str] = None
+                    for pid in self.rotation_order:
+                        if pid in assigned_ids:
+                            continue
+                        p = self.find_person(pid)
+                        if p is None:
+                            continue
+                        if self.approved_leave_for_person(pid, target_date) is None:
+                            chosen = pid
+                            break
+                    if not chosen and self.rotation_order:
+                        # fallback to any staff not already assigned
+                        for pid in self.rotation_order:
+                            if pid not in assigned_ids:
+                                chosen = pid
+                                break
+                    if chosen:
+                        definition = self.shift_definition(night_shift)
+                        if night_assigned is None:
+                            day_map[night_shift] = ShiftAssignment(date=target_date, shift=night_shift, person_id=chosen, person_ids=[chosen], status="assigned", hours=definition.duration_hours())
+                        else:
+                            if night_assigned.assigned_count() < definition.capacity:
+                                night_assigned.person_ids.append(chosen)
+                                night_assigned.person_id = night_assigned.person_ids[0]
+                                night_assigned.status = "assigned"
+                                night_assigned.hours = definition.duration_hours()
+            if night_shift:
+                night_assigned = day_map.get(night_shift)
+                if night_assigned is None or len(night_assigned.person_ids) == 0:
+                    assigned_ids = {pid for lst in [a.person_ids for a in day_map.values() if a] for pid in lst}
+                    target_date = date.fromisoformat(date_key)
+                    chosen: Optional[str] = None
+                    for pid in self.rotation_order:
+                        if pid in assigned_ids:
+                            continue
+                        if self.approved_leave_for_person(pid, target_date) is None:
+                            chosen = pid
+                            break
+                    if chosen:
+                        definition = self.shift_definition(night_shift)
+                        if night_assigned is None:
+                            day_map[night_shift] = ShiftAssignment(date=target_date, shift=night_shift, person_id=chosen, person_ids=[chosen], status="assigned", hours=definition.duration_hours())
+                        else:
+                            if night_assigned.assigned_count() < definition.capacity:
+                                night_assigned.person_ids.append(chosen)
+                                night_assigned.person_id = night_assigned.person_ids[0]
+                                night_assigned.status = "assigned"
+                                night_assigned.hours = definition.duration_hours()
+            self.ensure_daily_home_office(day_map, d)
+        self.fill_monthly_minimum_hours(start, end, holidays)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "unit_name": self.unit_name,
+            "staff": [p.to_dict() for p in self.staff],
+            "shifts": list(self.shifts),
+            "shift_definitions": {name: definition.to_dict() for name, definition in self.shift_definitions.items()},
+            "rotation_order": list(self.rotation_order),
+            "start_rotation_index_per_shift": dict(self.start_rotation_index_per_shift),
+            "monthly_min_hours_per_person": self.monthly_min_hours_per_person,
+            "max_people_on_vacation_per_day": self.max_people_on_vacation_per_day,
+            "support_shift_rotation": list(self.support_shift_rotation),
+            "assignments": {date_key: {shift: self.assignments[date_key][shift].to_dict() for shift in self.assignments[date_key]} for date_key in self.assignments},
+        }
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "UnitSchedule":
+        staff = [Person.from_dict(pdata) for pdata in data.get("staff", [])]
+        shifts = data.get("shifts", ["Day", "Intermediate", "Night"])
+        rotation_order = data.get("rotation_order", [p.id for p in staff])
+        start_rotation_index_per_shift = data.get("start_rotation_index_per_shift", {})
+        shift_definitions = {
+            name: ShiftDefinition.from_dict(defn)
+            for name, defn in data.get("shift_definitions", {}).items()
+        }
+        us = cls(
+            unit_name=data["unit_name"],
+            staff=staff,
+            shifts=shifts,
+            shift_definitions=shift_definitions,
+            rotation_order=rotation_order,
+            start_rotation_index_per_shift=start_rotation_index_per_shift,
+            monthly_min_hours_per_person=data.get("monthly_min_hours_per_person"),
+            max_people_on_vacation_per_day=int(data.get("max_people_on_vacation_per_day", 2)),
+            support_shift_rotation=data.get("support_shift_rotation", list(SUPPORT_SHIFT_NAMES)),
+        )
+        assignments: Dict[str, Dict[str, ShiftAssignment]] = {}
+        for date_key, shift_map in data.get("assignments", {}).items():
+            assignments[date_key] = {}
+            for shift, a in shift_map.items():
+                assignments[date_key][shift] = ShiftAssignment.from_dict(a)
+        us.assignments = assignments
+        return us
+
+    def render_table(self) -> List[Dict[str, Any]]:
+        rows: List[Dict[str, Any]] = []
+        for date_key in sorted(self.assignments.keys()):
+            row: Dict[str, Any] = {"date": date_key}
+            for shift in self.shifts:
+                assignment = self.assignments[date_key].get(shift)
+                if assignment is None:
+                    row[shift] = None
+                else:
+                    if assignment.status in {"assigned", "partial"}:
+                        names = []
+                        for person_id in assignment.person_ids:
+                            person = self.find_person(person_id)
+                            names.append(person.name if person else person_id)
+                        row[shift] = ", ".join(names)
+                    else:
+                        row[shift] = assignment.status
+            rows.append(row)
+        return rows
+
+    def coverage_report(self) -> List[Dict[str, Any]]:
+        issues: List[Dict[str, Any]] = []
+        for date_key in sorted(self.assignments.keys()):
+            missing = []
+            for shift in self.shifts:
+                a = self.assignments[date_key].get(shift)
+                if a is None:
+                    missing.append(shift)
+                    continue
+                if a.status != "assigned":
+                    missing.append(shift)
+                    continue
+                definition = self.shift_definition(shift)
+                if a.assigned_count() < definition.capacity:
+                    missing.append(f"{shift} (partial)")
+            if missing:
+                issues.append({"date": date_key, "missing_shifts": missing})
+        return issues
+
+    def workload_summary(self) -> List[Dict[str, Any]]:
+        person_hours: Dict[str, float] = {person.id: 0.0 for person in self.staff}
+        person_shifts: Dict[str, int] = {person.id: 0 for person in self.staff}
+        for day_map in self.assignments.values():
+            for shift_name, assignment in day_map.items():
+                if assignment.status not in {"assigned", "partial"}:
+                    continue
+                definition = self.shift_definition(shift_name)
+                for person_id in assignment.person_ids:
+                    if person_id not in person_hours:
+                        person_hours[person_id] = 0.0
+                        person_shifts[person_id] = 0
+                    person_hours[person_id] += definition.duration_hours()
+                    person_shifts[person_id] += 1
+        rows = []
+        for person_id, hours in sorted(person_hours.items(), key=lambda item: (-item[1], item[0])):
+            person = self.find_person(person_id)
+            rows.append({
+                "person_id": person_id,
+                "name": person.name if person else person_id,
+                "assigned_shifts": person_shifts.get(person_id, 0),
+                "hours": round(hours, 2),
+            })
+        return rows
+
+    def person_leave_report(self, person_id: str) -> List[Leave]:
+        person = self.find_person(person_id)
+        return list(person.leaves) if person else []
+
+    def person_assignments(self, person_id: str) -> List[Dict[str, Any]]:
+        rows: List[Dict[str, Any]] = []
+        for date_key in sorted(self.assignments.keys()):
+            day_map = self.assignments[date_key]
+            for shift_name in self.ordered_shift_names_for_day(day_map):
+                assignment = day_map.get(shift_name)
+                if assignment is None:
+                    continue
+                if person_id in assignment.person_ids:
+                    definition = self.shift_definition(shift_name)
+                    rows.append({
+                        "date": date_key,
+                        "shift": shift_name,
+                        "label": definition.display_label(),
+                        "hours": definition.duration_hours(),
+                        "status": assignment.status,
+                        "color": definition.color,
+                    })
+        return rows
+
+    def person_summary(self, person_id: str) -> Dict[str, Any]:
+        person = self.find_person(person_id)
+        assignments = self.person_assignments(person_id)
+        total_hours = sum(item["hours"] for item in assignments)
+        leave_days = 0
+        vacation_days = 0
+        sick_days = 0
+        birthday_days = 0
+        for leave in self.person_leave_report(person_id):
+            span = (leave.end - leave.start).days + 1
+            leave_days += span
+            if leave.normalized_kind() == "vacation":
+                vacation_days += span
+            if leave.normalized_kind() == "sick":
+                sick_days += span
+            if leave.normalized_kind() == "birthday_leave":
+                birthday_days += span
+        return {
+            "person_id": person_id,
+            "name": person.name if person else person_id,
+            "assigned_shifts": len(assignments),
+            "hours": round(total_hours, 2),
+            "leave_days": leave_days,
+            "vacation_days": vacation_days,
+            "sick_days": sick_days,
+            "birthday_days": birthday_days,
+        }
+
+    def conflict_report(self) -> List[Dict[str, Any]]:
+        # Conflicts reporting removed per user request.
+        return []
+
+    def statistics(self) -> Dict[str, Any]:
+        total_days = len(self.assignments)
+        total_shifts = total_days * len(self.shifts)
+        assigned_shifts = 0
+        total_hours = 0.0
+        covered_capacity = 0
+        required_capacity = 0
+        for day_map in self.assignments.values():
+            for shift_name in self.shifts:
+                assignment = day_map.get(shift_name)
+                if assignment is None:
+                    continue
+                definition = self.shift_definition(shift_name)
+                required_capacity += definition.capacity
+                if assignment.status in {"assigned", "partial"}:
+                    covered_capacity += assignment.assigned_count()
+                    assigned_shifts += 1
+                    total_hours += assignment.hours * assignment.assigned_count()
+        roster_size = max(len(self.staff), 1)
+        workload = self.workload_summary()
+        avg_hours = round(total_hours / roster_size, 2) if roster_size else 0.0
+        coverage_percent = round((covered_capacity / required_capacity) * 100, 2) if required_capacity else 0.0
+        return {
+            "unit_name": self.unit_name,
+            "days": total_days,
+            "shift_slots": total_shifts,
+            "covered_slots": assigned_shifts,
+            "coverage_percent": coverage_percent,
+            "total_hours": round(total_hours, 2),
+            "average_hours_per_person": avg_hours,
+            "workload": workload,
+        }
+
+    def to_html(self) -> str:
+        dates = sorted(self.assignments.keys())
+        html_rows = []
+        header_cols = ["Date"] + self.shifts
+        header_html = "".join(f"<th>{escape(str(col))}</th>" for col in header_cols)
+        for date_key in dates:
+            cells = [f"<td>{escape(date_key)}</td>"]
+            for shift in self.shifts:
+                assignment = self.assignments.get(date_key, {}).get(shift)
+                if assignment is None:
+                    cells.append("<td></td>")
+                    continue
+                definition = self.shift_definition(shift)
+                if assignment.status in {"assigned", "partial"}:
+                    names = []
+                    for person_id in assignment.person_ids:
+                        person = self.find_person(person_id)
+                        names.append(person.name if person else person_id)
+                    label = f"{definition.display_label()}: {', '.join(names)}"
+                    if assignment.status == "partial":
+                        label += " (partial)"
+                    cells.append(f"<td><span class='shift-chip' style='background:{definition.color};'>{escape(label)}</span></td>")
+                else:
+                    label = assignment.status
+                    cells.append(f"<td><span class='shift-chip shift-muted'>{escape(label)}</span></td>")
+            html_rows.append("<tr>" + "".join(cells) + "</tr>")
+        table_html = f"<table class='schedule'>\n<thead><tr>{header_html}</tr></thead>\n<tbody>\n" + "\n".join(html_rows) + "\n</tbody>\n</table>"
+        return f"<section class='unit-section'><h2>{escape(self.unit_name)}</h2>{table_html}</section>"
+
+
+@dataclass
+class Calendar:
+    units: Dict[str, UnitSchedule] = field(default_factory=dict)
+    holidays: List[date] = field(default_factory=list)
+    manual_requests: List[ManualRequest] = field(default_factory=list)
+
+    def add_unit(self, unit: UnitSchedule) -> None:
+        self.units[unit.unit_name] = unit
+
+    def assign_range_all_units(self, start: date, end: date) -> None:
+        holiday_set = set(self.holidays)
+        for unit in self.units.values():
+            unit.assign_range(start, end, holidays=holiday_set)
+
+    def date_range(self) -> List[date]:
+        dates: List[date] = []
+        for unit in self.units.values():
+            for date_key in unit.assignments.keys():
+                dates.append(date.fromisoformat(date_key))
+        return sorted(set(dates))
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "holidays": [d.isoformat() for d in self.holidays],
+            "manual_requests": [request.to_dict() for request in self.manual_requests],
+            "units": {name: u.to_dict() for name, u in self.units.items()},
+        }
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "Calendar":
+        holidays = [date.fromisoformat(d) for d in data.get("holidays", [])]
+        units = {name: UnitSchedule.from_dict(u) for name, u in data.get("units", {}).items()}
+        manual_requests = [ManualRequest.from_dict(request) for request in data.get("manual_requests", [])]
+        return cls(units=units, holidays=holidays, manual_requests=manual_requests)
+
+    def save(self, path: str) -> None:
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(self.to_dict(), f, ensure_ascii=False, indent=2)
+
+    @classmethod
+    def load(cls, path: str) -> "Calendar":
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return cls.from_dict(data)
+
+    def to_html(self) -> str:
+        dates = self.date_range()
+        month_pairs = sorted({(d.year, d.month) for d in dates})
+        if not month_pairs:
+            month_pairs = [(date.today().year, date.today().month)]
+        people: List[Dict[str, str]] = []
+        person_unit_map: Dict[str, UnitSchedule] = {}
+        for unit in self.units.values():
+            for person in unit.staff:
+                people.append({
+                    "id": person.id,
+                    "name": person.name,
+                    "unit": unit.unit_name,
+                    "username": person.username or person.id,
+                    "password": person.password or f"{person.id}@Planora",
+                })
+                person_unit_map[person.id] = unit
+        manual_requests_json = json.dumps([request.to_dict() for request in self.manual_requests], ensure_ascii=False)
+        parts: List[str] = []
+        parts.append("<!doctype html>")
+        parts.append("<html lang='bg'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>")
+        parts.append("<title>Planora</title>")
+        parts.append(
+            "<style>"
+            ":root{--bg:#f6f7fb;--text:#172033;--muted:#667085;--card:#ffffff;--border:#d9e1ec;--accent:#304ffe;}"
+            "*{box-sizing:border-box;} body{margin:0;font-family:Arial,Helvetica,sans-serif;background:radial-gradient(circle at 10% 10%,rgba(48,79,254,.18),transparent 32%),radial-gradient(circle at 90% 18%,rgba(34,197,94,.15),transparent 28%),linear-gradient(180deg,#edf2ff 0%,#f6f7fb 45%,#eef3f8 100%);color:var(--text);padding:20px;}"
+            ".shell{max-width:1400px;margin:0 auto;} .hero{background:rgba(255,255,255,.86);backdrop-filter:blur(8px);border:1px solid var(--border);border-radius:20px;padding:14px 18px;margin-bottom:10px;box-shadow:0 12px 40px rgba(15,23,42,.08);}"
+            ".meta-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px;margin-top:14px;} .meta-card{background:var(--card);border:1px solid var(--border);border-radius:16px;padding:14px;} .meta-value{font-size:26px;font-weight:700;} .meta-label{font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.08em;}"
+            ".legend{display:flex;flex-wrap:wrap;gap:10px;margin-top:16px;} .legend-item,.shift-chip{display:inline-flex;align-items:center;gap:8px;border-radius:999px;padding:6px 10px;font-size:12px;line-height:1.2;} .legend-swatch{width:12px;height:12px;border-radius:999px;display:inline-block;}"
+            ".unit-section{margin-top:22px;background:rgba(255,255,255,.88);border:1px solid var(--border);border-radius:20px;padding:18px;box-shadow:0 12px 40px rgba(15,23,42,.06);} .schedule-scroll{max-height:72vh;overflow-y:auto;padding-right:8px;} .schedule-nav{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:8px 0 14px 0;} .schedule-nav-label{font-size:14px;font-weight:700;color:var(--text);} .schedule-arrow{border:1px solid var(--border);background:#fff;color:var(--text);border-radius:999px;width:40px;height:40px;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;font-size:18px;line-height:1;} .schedule-arrow:disabled{opacity:.45;cursor:not-allowed;} .month-block{scroll-margin-top:10px;}"
+            ".month-title{margin:0 0 12px 0;font-size:21px;} .calendar{width:100%;border-collapse:separate;border-spacing:6px;table-layout:fixed;} .calendar th{font-size:12px;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);padding:0 6px;} .calendar td{vertical-align:top;background:#fff;border:1px solid var(--border);border-radius:16px;min-height:110px;padding:9px;overflow:hidden;} .calendar td.empty{background:transparent;border:none;}"
+            ".day-number{font-size:12px;font-weight:700;color:var(--muted);margin-bottom:8px;} .day-chip-list{display:flex;flex-direction:column;gap:6px;} .shift-chip{color:#102033;font-weight:700;white-space:normal;line-height:1.25;align-items:flex-start;border:1px solid rgba(16,32,51,.08);} .shift-muted{background:#eef2f7;color:#52606d;} .shift-sick{background:#ef4444;color:#fff;} .shift-leave{background:#f59e0b;color:#fff;} .shift-user{outline:2px solid #111827;}"
+            ".summary-table,.schedule{width:100%;border-collapse:collapse;} .summary-table th,.summary-table td,.schedule th,.schedule td{border:1px solid var(--border);padding:10px;text-align:left;vertical-align:top;} .summary-table th,.schedule th{background:#f8fafc;}"
+            ".top-nav{display:flex;gap:10px;flex-wrap:wrap;margin-top:6px;} .nav-btn{border:1px solid var(--border);background:#fff;color:var(--text);border-radius:999px;padding:10px 16px;font-weight:700;cursor:pointer;} .nav-btn.active{background:#111827;color:#fff;border-color:#111827;} .screen{display:none;} .screen.active{display:block;} .two-col{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:16px;margin-top:14px;} .panel{background:#fff;border:1px solid var(--border);border-radius:18px;padding:16px;} .warning{color:#b42318;} .small{font-size:13px;color:var(--muted);} .brand{display:flex;align-items:center;gap:12px;} .brand-mark{width:42px;height:42px;border-radius:14px;background:linear-gradient(135deg,#111827,#304ffe);color:#fff;display:flex;align-items:center;justify-content:center;font-weight:800;} .login-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:16px;margin-top:16px;} .login-box{background:#fff;border:1px solid var(--border);border-radius:18px;padding:16px;} .field{display:flex;flex-direction:column;gap:6px;margin-bottom:12px;} .field input,.field select{border:1px solid var(--border);border-radius:12px;padding:10px 12px;font-size:14px;} .btn{border:0;border-radius:12px;padding:10px 14px;background:#111827;color:#fff;font-weight:700;cursor:pointer;} .btn-secondary{background:#475569;} .btn-danger{background:#b42318;} .dashboard{display:none;} .person-panel{display:none;} .person-panel.active{display:block;} .hidden{display:none !important;} .personal-calendar .calendar td{min-height:96px;} .request-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:16px;margin-top:16px;} .request-list{display:flex;flex-direction:column;gap:10px;} .request-item{border:1px solid var(--border);border-radius:14px;padding:12px;background:#f8fafc;} .request-item-title{font-weight:700;margin-bottom:4px;} .request-item-meta{font-size:12px;color:var(--muted);} .request-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;} .request-badge{display:inline-flex;align-items:center;border-radius:999px;padding:4px 8px;font-size:11px;font-weight:700;} .request-badge.pending{background:#fff7ed;color:#9a3412;} .request-badge.approved{background:#ecfdf3;color:#166534;} .request-badge.rejected{background:#f3f4f6;color:#374151;} .admin-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;} .login-container{display:flex;align-items:center;justify-content:center;min-height:100vh;background:radial-gradient(circle at 18% 12%,rgba(48,79,254,.22),transparent 30%),radial-gradient(circle at 82% 24%,rgba(14,165,233,.18),transparent 34%),linear-gradient(160deg,#eaf1ff 0%,#f8fbff 48%,#eff4fb 100%);} .login-container .login-box{max-width:320px;box-shadow:0 16px 40px rgba(15,23,42,.16);} .login-container .login-box h2{margin:0 0 20px 0;text-align:center;font-size:28px;color:var(--text);}"
+            "</style>"
+        )
+        parts.append("</head><body><div id='loginScreen' class='login-container'><div class='login-box'><h2>Planora</h2><div class='field'><label for='loginUsername'>Потребител</label><input id='loginUsername' type='text' placeholder='Потребителско име'></div><div class='field'><label for='loginPassword'>Парола</label><input id='loginPassword' type='password' placeholder='Парола'></div><div class='small' style='display:flex;align-items:center;gap:8px;margin:-2px 0 12px 0;'><input id='loginShowPassword' type='checkbox' style='margin:0;'><label for='loginShowPassword' style='cursor:pointer;'>Покажи парола</label></div><button class='btn' id='loginBtn' type='button' style='width:100%;'>Влез</button><div id='loginError' class='small' style='margin-top:10px;color:#b42318;text-align:center;'></div></div></div><div id='mainApp' class='hidden'><div class='shell'>")
+        parts.append("<div class='hero'>")
+        parts.append("<div class='brand'><div class='brand-mark'>P</div><div><h1 style='margin:0;'>Planora</h1><div class='small'>Календар, личен изглед, екипен график и контрол на натовареността.</div></div><button id='headerLogoutBtn' class='btn btn-secondary' type='button' style='margin-left:auto;'>Изход</button></div>")
+        parts.append("<div class='small' style='margin-top:8px;'>Показан е само общият работен календар и графикът по екипи. Оттук могат да се подават ръчно отпуск и хоум офис заявки.</div>")
+        parts.append("<div class='top-nav'>")
+        parts.append("<button class='nav-btn active' type='button' data-screen-target='calendarScreen'>Календар</button>")
+        parts.append("<button class='nav-btn' type='button' data-screen-target='requestScreen'>Заявки</button>")
+        parts.append("</div>")
+        parts.append("</div>")
+        parts.append("<div id='calendarScreen' class='screen active'>")
+        parts.append("<div id='teamSchedule' class='hero' style='margin-top:12px;'>")
+        total_hours = sum(unit.statistics()["total_hours"] for unit in self.units.values())
+        total_people = len({person.id for unit in self.units.values() for person in unit.staff})
+        parts.append("<h2 style='margin:0 0 6px 0;'>Общ график на екипа</h2>")
+        parts.append("<div class='small'>Пълен общ календар по екипи.</div>")
+        parts.append(f"<div class='small' style='margin-top:10px;'>Екипи: {len(self.units)} · Служители: <span id='totalPeopleCount'>{total_people}</span> · Общо часове: {round(total_hours, 2)}</div>")
+        parts.append("<div class='small' style='margin-top:10px;'>Политики: максимум 2 души в платен отпуск за ден, уикендите са маркирани като почивни, а при недостиг системата добавя офис дни като Home Office, Business Trip или Training до минималните месечни часове.</div>")
+        parts.append("<div class='legend'>")
+        seen_shift_defs: Dict[str, ShiftDefinition] = {}
+        for unit in self.units.values():
+            unit.ensure_shift_definitions()
+            for shift_name, definition in unit.shift_definitions.items():
+                seen_shift_defs.setdefault(shift_name, definition)
+        for definition in seen_shift_defs.values():
+            if definition.label in HIDDEN_LANDING_STATUS_LABELS:
+                continue
+            parts.append(f"<span class='legend-item'><span class='legend-swatch' style='background:{definition.color};'></span>{escape(definition.label)} ({escape(definition.name)})</span>")
+        for status_name in CALENDAR_STATUS_NAMES:
+            definition = default_shift_definition(status_name)
+            if definition.label in HIDDEN_LANDING_STATUS_LABELS:
+                continue
+            parts.append(f"<span class='legend-item'><span class='legend-swatch' style='background:{definition.color};'></span>{escape(definition.label)}</span>")
+        parts.append("</div>")
+        parts.append("</div>")
+        for name, unit in self.units.items():
+            unit.ensure_shift_definitions()
+            stats = unit.statistics()
+            parts.append("<div class='unit-section'>")
+            parts.append(f"<h2 class='month-title'>{escape(name)}</h2>")
+            parts.append("<div class='two-col'>")
+            parts.append("<div class='panel'>")
+            parts.append("<h3 style='margin-top:0;'>Статистика</h3>")
+            parts.append("<table class='summary-table'>")
+            parts.append(f"<tr><th>Дни</th><td>{stats['days']}</td></tr>")
+            parts.append(f"<tr><th>Покрити смени</th><td>{stats['covered_slots']}</td></tr>")
+            parts.append(f"<tr><th>Покритие</th><td>{stats['coverage_percent']}%</td></tr>")
+            parts.append(f"<tr><th>Общо часове</th><td>{stats['total_hours']}</td></tr>")
+            parts.append(f"<tr><th>Средно на човек</th><td>{stats['average_hours_per_person']}</td></tr>")
+            parts.append(f"<tr><th>Мин. часове на човек</th><td>{unit.target_monthly_hours(min(dates), max(dates), set(self.holidays)) if dates else 0}</td></tr>")
+            parts.append(f"<tr><th>Макс. отпуск/ден</th><td>{unit.max_people_on_vacation_per_day}</td></tr>")
+            parts.append("</table></div>")
+            parts.append("<div class='panel'>")
+            parts.append("<h3 style='margin-top:0;'>Натовареност</h3>")
+            parts.append("<table class='summary-table'><thead><tr><th>Служител</th><th>Смени</th><th>Часове</th></tr></thead><tbody>")
+            for row in unit.workload_summary():
+                parts.append(f"<tr><td>{escape(row['name'])}</td><td>{row['assigned_shifts']}</td><td>{row['hours']}</td></tr>")
+            parts.append("</tbody></table></div>")
+            parts.append("</div>")
+            parts.append("<div class='panel' style='margin-top:16px;'>")
+            parts.append("<h3 style='margin-top:0;'>Календар</h3>")
+            parts.append("<div class='schedule-nav'><button class='schedule-arrow' id='monthPrevBtn' type='button' aria-label='Previous month'>←</button><div class='schedule-nav-label' id='monthNavLabel'></div><button class='schedule-arrow' id='monthNextBtn' type='button' aria-label='Next month'>→</button></div>")
+            parts.append("<div class='schedule-scroll'>")
+            for year, month in sorted({(d.year, d.month) for d in dates}):
+                parts.append(self._render_month_calendar(unit, year, month))
+            parts.append("</div>")
+            parts.append("</div>")
+            parts.append("</div>")
+        parts.append("</div>")
+        parts.append("<div id='requestScreen' class='screen'>")
+        parts.append("<div class='panel' style='margin-top:16px;'>")
+        parts.append("<h3 style='margin-top:0;'>New Request</h3>")
+        parts.append("<div class='small'>Employees submit leave or remote work requests here. The admin can approve or reject them below.</div>")
+        parts.append("<div class='request-grid'>")
+        parts.append("<div class='panel' style='margin:0;'>")
+        parts.append("<div class='field' id='requestPersonField'><label for='requestPerson'>Employee</label><select id='requestPerson'>")
+        for person in people:
+            parts.append(f"<option value='{escape(person['id'])}'>{escape(person['name'])} - {escape(person['unit'])}</option>")
+        parts.append("</select></div>")
+        parts.append("<div class='field'><label for='requestType'>Request Type</label><select id='requestType'><option value='vacation'>Vacation</option><option value='sick'>Sick Leave</option><option value='business_trip'>Business Trip</option><option value='training'>Training</option><option value='remote'>Remote Work</option></select></div>")
+        parts.append("<div class='field'><label for='requestScope'>Scope</label><select id='requestScope'><option value='full_day'>Full Day</option><option value='half_day_morning'>Half Day - Morning</option><option value='half_day_afternoon'>Half Day - Afternoon</option><option value='custom'>Custom Range</option></select></div>")
+        parts.append("<div class='field'><label for='requestStart'>Start Date</label><input id='requestStart' type='date'></div>")
+        parts.append("<div class='field'><label for='requestEnd'>End Date</label><input id='requestEnd' type='date'></div>")
+        parts.append("<div class='field'><label for='requestPriority'>Priority</label><select id='requestPriority'><option value='normal'>Normal</option><option value='high'>High</option><option value='urgent'>Urgent</option></select></div>")
+        parts.append("<div class='field'><label for='requestMode'>Mode</label><select id='requestMode'><option value='planned'>Planned</option><option value='short_notice'>Short Notice</option><option value='same_day'>Same Day</option></select></div>")
+        parts.append("<div class='field'><label for='requestContact'>Contact</label><input id='requestContact' type='text' placeholder='phone or email'></div>")
+        parts.append("<div class='field'><label for='requestNote'>Note</label><input id='requestNote' type='text' placeholder='why this request'></div>")
+        parts.append("<div class='field'><label for='requestReason'>Reason</label><input id='requestReason' type='text' placeholder='optional'></div>")
+        parts.append("<button class='btn' id='requestBtn' type='button'>Submit Request</button>")
+        parts.append("<button class='btn btn-secondary' id='exportRequestsBtn' type='button' style='margin-left:8px;'>Download JSON</button>")
+        parts.append("<button class='btn btn-secondary' id='exportExcelBtn' type='button' style='margin-left:8px;'>Download Excel (CSV)</button>")
+        parts.append("<div id='requestMsg' class='small' style='margin-top:10px;'></div>")
+        parts.append("</div>")
+        parts.append("<div class='panel' id='submittedRequestsPanel' style='margin:0;'>")
+        parts.append("<h4 style='margin-top:0;'>Submitted Requests</h4>")
+        parts.append("<div id='requestList' class='request-list'></div>")
+        parts.append("</div>")
+        parts.append("</div>")
+        parts.append("</div>")
+        parts.append("<div id='adminPanel' class='panel' style='margin-top:12px;'>")
+        parts.append("<h3 style='margin-top:0;'>Админ секция</h3>")
+        parts.append("<div class='small'>Преглед на всички заявки и бързо одобрение или отказ.</div>")
+        parts.append("<div id='adminStats' class='small' style='margin-top:12px;'></div>")
+        parts.append("<div class='small' style='margin-top:10px;'>За всяка чакаща заявка използвай бутоните Потвърди или Откажи.</div>")
+        parts.append("<div class='admin-actions'>")
+        parts.append("<button class='btn btn-secondary' type='button' data-filter='all'>Всички</button>")
+        parts.append("<button class='btn btn-secondary' type='button' data-filter='pending'>Чакащи</button>")
+        parts.append("<button class='btn btn-secondary' type='button' data-filter='approved'>Одобрени</button>")
+        parts.append("<button class='btn btn-secondary' type='button' data-filter='rejected'>Отказани</button>")
+        parts.append("</div>")
+        parts.append("<div id='adminRequestList' class='request-list' style='margin-top:12px;'></div>")
+        parts.append("<div class='panel' style='margin-top:12px;'>")
+        parts.append("<h4 style='margin-top:0;'>Добавяне на нов служител</h4>")
+        parts.append("<div class='field'><label for='adminAddName'>Име</label><input id='adminAddName' type='text' placeholder='Име и фамилия'></div>")
+        parts.append("<div class='field'><label for='adminAddUsername'>Потребителско име</label><input id='adminAddUsername' type='text' placeholder='username'></div>")
+        parts.append("<div class='field'><label for='adminAddPassword'>Парола</label><input id='adminAddPassword' type='password' placeholder='Парола'></div>")
+        parts.append("<div class='field'><label for='adminAddUnit'>Екип</label><input id='adminAddUnit' type='text' placeholder='Team Operations'></div>")
+        parts.append("<button class='btn' id='adminAddEmployeeBtn' type='button'>Добави служител</button>")
+        parts.append("<div id='adminAddMsg' class='small' style='margin-top:10px;'></div>")
+        parts.append("</div>")
+        parts.append("</div>")
+        parts.append("</div>")
+        parts.append("</div></div>")
+        parts.append(self._manual_request_script(people, manual_requests_json))
+        return "\n".join(parts)
+
+    def save_excel_csv(self, path: str) -> None:
+        with open(path, "w", encoding="utf-8-sig", newline="") as csv_file:
+            writer = csv.writer(csv_file)
+            writer.writerow(["Unit", "Date", "Shift", "Shift Label", "Start", "End", "Status", "Person IDs", "Person Names", "Hours"])
+            for unit in self.units.values():
+                for date_key in sorted(unit.assignments.keys()):
+                    day_map = unit.assignments.get(date_key, {})
+                    for shift_name in unit.ordered_shift_names_for_day(day_map):
+                        assignment = day_map.get(shift_name)
+                        if assignment is None:
+                            continue
+                        definition = unit.shift_definition(shift_name)
+                        person_ids = ", ".join(assignment.person_ids)
+                        person_names: List[str] = []
+                        for person_id in assignment.person_ids:
+                            person = unit.find_person(person_id)
+                            person_names.append(person.name if person else person_id)
+                        writer.writerow([
+                            unit.unit_name,
+                            date_key,
+                            shift_name,
+                            definition.label,
+                            definition.start_time or "",
+                            definition.end_time or "",
+                            assignment.status,
+                            person_ids,
+                            ", ".join(person_names),
+                            definition.duration_hours(),
+                        ])
+
+    def _render_month_calendar(self, unit: UnitSchedule, year: int, month: int) -> str:
+        weeks = pycalendar.monthcalendar(year, month)
+        month_name = pycalendar.month_name[month]
+        parts = [f"<section class='month-block' data-month='{year:04d}-{month:02d}' data-month-label='{escape(month_name)} {year}'><h4 style='margin:0 0 10px 0;'>{escape(month_name)} {year}</h4>"]
+        parts.append("<table class='calendar'><thead><tr>")
+        for weekday in ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]:
+            parts.append(f"<th>{weekday}</th>")
+        parts.append("</tr></thead><tbody>")
+        for week in weeks:
+            parts.append("<tr>")
+            for day_number in week:
+                if day_number == 0:
+                    parts.append("<td class='empty'></td>")
+                    continue
+                current_date = date(year, month, day_number)
+                date_key = current_date.isoformat()
+                day_map = unit.assignments.get(date_key, {})
+                chips = []
+                for shift in unit.ordered_shift_names_for_day(day_map):
+                    assignment = day_map.get(shift)
+                    if assignment is None:
+                        continue
+                    definition = unit.shift_definition(shift)
+                    if assignment.status in {"assigned", "partial"}:
+                        names = []
+                        for person_id in assignment.person_ids:
+                            person = unit.find_person(person_id)
+                            names.append(person.name if person else person_id)
+                        label = f"{definition.label}: {', '.join(names)}"
+                        if assignment.status == "partial":
+                            label += " (partial)"
+                        chips.append(f"<div class='shift-chip' style='background:{definition.color};'>{escape(label)}</div>")
+                    elif assignment.status in {"holiday", "day_off", "unassigned", "unavailable"}:
+                        status_definition = default_shift_definition(assignment.status)
+                        chips.append(f"<div class='shift-chip' style='background:{status_definition.color};'>{escape(status_definition.display_label())}</div>")
+                    else:
+                        status_definition = default_shift_definition(assignment.status)
+                        chips.append(f"<div class='shift-chip' style='background:{status_definition.color};'>{escape(status_definition.display_label())}</div>")
+                for person in unit.staff:
+                    for leave in person.leaves:
+                        span_days = (leave.end - leave.start).days + 1
+                        if span_days <= 1 or not leave.includes(current_date):
+                            continue
+                        leave_key = leave.normalized_kind().replace("_", " ")
+                        leave_definition = default_shift_definition(leave_key)
+                        leave_label = f"{person.name} - {leave.display_kind()} ({leave.start.isoformat()} - {leave.end.isoformat()})"
+                        chips.append(f"<div class='shift-chip' style='background:{leave_definition.color};'>{escape(leave_label)}</div>")
+                parts.append(f"<td data-date='{date_key}'><div class='day-number'>{day_number}</div><div class='day-chip-list'>{''.join(chips)}</div></td>")
+            parts.append("</tr>")
+        parts.append("</tbody></table>")
+        parts.append("</section>")
+        return "".join(parts)
+
+    def _render_person_month_calendar(self, unit: UnitSchedule, person_id: str, year: int, month: int) -> str:
+        person = unit.find_person(person_id)
+        if person is None:
+            return ""
+        weeks = pycalendar.monthcalendar(year, month)
+        month_name = pycalendar.month_name[month]
+        parts = [f"<h4 style='margin:0 0 10px 0;'>{escape(month_name)} {year}</h4>"]
+        parts.append("<table class='calendar'><thead><tr>")
+        for weekday in ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]:
+            parts.append(f"<th>{weekday}</th>")
+        parts.append("</tr></thead><tbody>")
+        leave_map: Dict[str, Leave] = {}
+        for leave in person.leaves:
+            day = leave.start
+            while day <= leave.end:
+                leave_map[day.isoformat()] = leave
+                day += timedelta(days=1)
+        for week in weeks:
+            parts.append("<tr>")
+            for day_number in week:
+                if day_number == 0:
+                    parts.append("<td class='empty'></td>")
+                    continue
+                current_date = date(year, month, day_number)
+                date_key = current_date.isoformat()
+                day_map = unit.assignments.get(date_key, {})
+                chips = []
+                for shift in unit.ordered_shift_names_for_day(day_map):
+                    assignment = day_map.get(shift)
+                    if assignment is None:
+                        continue
+                    definition = unit.shift_definition(shift)
+                    if assignment and person_id in assignment.person_ids:
+                        chips.append(f"<div class='shift-chip shift-user' style='background:{definition.color};'>{escape(definition.display_label())}</div>")
+                leave = leave_map.get(date_key)
+                if leave:
+                    _, approved = unit.leave_status_for_person(person_id, current_date)
+                    leave_class = "shift-sick" if leave.normalized_kind() == "sick" else "shift-leave"
+                    leave_label = leave.display_kind() if approved else "Заявка за отпуск"
+                    chips.append(f"<div class='shift-chip {leave_class}'>{escape(leave_label)}</div>")
+                if not chips and current_date.weekday() >= 5:
+                    chips.append("<div class='shift-chip shift-muted'>Почивен ден</div>")
+                parts.append(f"<td data-date='{date_key}'><div class='day-number'>{day_number}</div><div class='day-chip-list'>{''.join(chips) if chips else '<div class=\'shift-chip shift-muted\'>Няма запис</div>'}</div></td>")
+            parts.append("</tr>")
+        parts.append("</tbody></table>")
+        return "".join(parts)
+
+    def _manual_request_script(self, people: List[Dict[str, str]], manual_requests_json: str) -> str:
+        employees = [
+            {
+                "id": person["id"],
+                "name": person["name"],
+                "unit": person.get("unit", ""),
+                "username": person.get("username") or person["id"],
+                "password": person.get("password") or f"{person['id']}@Planora",
+            }
+            for person in people
+        ]
+        employees_json = json.dumps(employees, ensure_ascii=False)
+        script_template = """
+<script>
+const adminUsername = 'Planora';
+const adminPassword = 'PL654321';
+const currentUserKey = 'planora-current-user';
+const employeeSeed = __EMPLOYEES__;
+const seedEmployeeIds = new Set((Array.isArray(employeeSeed) ? employeeSeed : []).map(emp => String(emp.id || '').toLowerCase()));
+const employeeRegistryKey = 'planora-employees';
+let employees = [];
+const manualRequestSeed = __REQUESTS__;
+const manualRequestKey = 'planora-manual-requests';
+const loginScreen = document.getElementById('loginScreen');
+const mainApp = document.getElementById('mainApp');
+const loginUsername = document.getElementById('loginUsername');
+const loginPassword = document.getElementById('loginPassword');
+const loginBtn = document.getElementById('loginBtn');
+const loginError = document.getElementById('loginError');
+const loginShowPassword = document.getElementById('loginShowPassword');
+const loginBox = document.querySelector('#loginScreen .login-box');
+const adminPanel = document.getElementById('adminPanel');
+const headerLogoutBtn = document.getElementById('headerLogoutBtn');
+const requestPersonField = document.getElementById('requestPersonField');
+const submittedRequestsPanel = document.getElementById('submittedRequestsPanel');
+
+let currentSessionUser = null;
+
+function getCurrentUser() {
+    try {
+        const stored = sessionStorage.getItem(currentUserKey);
+        return stored ? JSON.parse(stored) : null;
+    } catch {
+        return null;
+    }
+}
+
+function setCurrentUser(user) {
+    sessionStorage.setItem(currentUserKey, JSON.stringify(user));
+}
+
+function isAdmin(user) {
+    return user && user.username === adminUsername;
+}
+
+function normalizeEmployee(raw) {
+    return {
+        id: String(raw.id || '').trim(),
+        name: String(raw.name || '').trim(),
+        unit: String(raw.unit || 'Team Operations').trim(),
+        username: String(raw.username || raw.id || '').trim(),
+        password: String(raw.password || '').trim(),
+        created_at: String(raw.created_at || '').trim(),
+    };
+}
+
+function loadEmployees() {
+    let loaded = [];
+    try {
+        const stored = localStorage.getItem(employeeRegistryKey);
+        loaded = stored ? JSON.parse(stored) : [];
+    } catch {
+        loaded = [];
+    }
+    if (!Array.isArray(loaded) || !loaded.length) {
+        loaded = Array.isArray(employeeSeed) ? employeeSeed.slice() : [];
+    }
+    const normalized = loaded.map(normalizeEmployee).filter(emp => emp.id && emp.username && emp.password);
+    const unique = [];
+    const seen = new Set();
+    normalized.forEach(emp => {
+        const key = emp.id.toLowerCase();
+        if (seen.has(key)) {
+            return;
+        }
+        seen.add(key);
+        unique.push(emp);
+    });
+    employees = unique;
+    saveEmployees();
+}
+
+function saveEmployees() {
+    localStorage.setItem(employeeRegistryKey, JSON.stringify(employees));
+}
+
+function buildEmployeeOptions() {
+    if (!requestPerson) {
+        return;
+    }
+    requestPerson.innerHTML = '';
+    employees.forEach(person => {
+        const option = document.createElement('option');
+        option.value = person.id;
+        option.textContent = `${person.name} - ${person.unit || ''}`;
+        requestPerson.appendChild(option);
+    });
+}
+
+function updatePeopleCount() {
+    const totalPeopleCount = document.getElementById('totalPeopleCount');
+    if (totalPeopleCount) {
+        totalPeopleCount.textContent = String(employees.length);
+    }
+}
+
+function toLocalIsoDate(inputDate) {
+    const d = inputDate instanceof Date ? inputDate : new Date(inputDate);
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+}
+
+function effectiveStartDateForEmployee(employee) {
+    if (!employee.created_at) {
+        return '';
+    }
+    const created = new Date(employee.created_at);
+    if (Number.isNaN(created.getTime())) {
+        return '';
+    }
+    created.setDate(created.getDate() + 1);
+    return toLocalIsoDate(created);
+}
+
+function clearNewEmployeeChips() {
+    calendarCells.forEach(cell => {
+        cell.querySelectorAll('.new-employee-chip').forEach(chip => chip.remove());
+    });
+}
+
+function activeEmployeesForDate(dateKey) {
+    return employees.filter(emp => {
+        if (seedEmployeeIds.has(emp.id.toLowerCase())) {
+            return true;
+        }
+        const start = effectiveStartDateForEmployee(emp);
+        return !!start && dateKey >= start;
+    });
+}
+
+function isCalendarAssignmentChip(chip) {
+    if (!chip || chip.classList.contains('manual-request-chip') || chip.classList.contains('new-employee-chip')) {
+        return false;
+    }
+    const text = String(chip.textContent || '').trim();
+    if (!text.includes(':')) {
+        return false;
+    }
+    if (text.includes(' - ')) {
+        return false;
+    }
+    const head = text.split(':', 1)[0].trim().toLowerCase();
+    const statusHeads = new Set(['vacation', 'sick leave', 'holiday', 'day off', 'unassigned', 'unavailable']);
+    return !statusHeads.has(head);
+}
+
+function replaceChipNames(chip, available, rotationState) {
+    const rawText = String(chip.textContent || '');
+    const parts = rawText.split(':');
+    if (parts.length < 2 || !available.length) {
+        return;
+    }
+    const label = parts.shift().trim();
+    const tail = parts.join(':').trim();
+    const hasPartial = tail.toLowerCase().includes('(partial)');
+    const namesOnly = tail.replace(/\(partial\)/gi, '').trim();
+    const requestedSlots = Math.max(1, namesOnly ? namesOnly.split(',').map(x => x.trim()).filter(Boolean).length : 1);
+    const assigned = [];
+    for (let idx = 0; idx < requestedSlots; idx += 1) {
+        const pick = available[(rotationState.cursor + idx) % available.length];
+        assigned.push(pick.name);
+    }
+    rotationState.cursor = (rotationState.cursor + requestedSlots) % Math.max(available.length, 1);
+    chip.textContent = hasPartial ? `${label}: ${assigned.join(', ')} (partial)` : `${label}: ${assigned.join(', ')}`;
+}
+
+function renderNewEmployeeSchedule() {
+    clearNewEmployeeChips();
+    const sortedCells = calendarCells
+        .slice()
+        .sort((a, b) => (a.dataset.date || '').localeCompare(b.dataset.date || ''));
+    const rotationState = {cursor: 0};
+    sortedCells.forEach(cell => {
+        const dateKey = cell.dataset.date || '';
+        if (!dateKey) {
+            return;
+        }
+        const available = activeEmployeesForDate(dateKey);
+        if (!available.length) {
+            return;
+        }
+        const chips = Array.from(cell.querySelectorAll('.day-chip-list .shift-chip')).filter(isCalendarAssignmentChip);
+        chips.forEach(chip => replaceChipNames(chip, available, rotationState));
+    });
+}
+
+function updateWorkloadTableNames() {
+    const panels = Array.from(document.querySelectorAll('.unit-section .panel'));
+    const workloadPanel = panels.find(panel => {
+        const title = panel.querySelector('h3');
+        return title && String(title.textContent || '').trim().toLowerCase() === 'натовареност';
+    });
+    const workloadBody = workloadPanel ? workloadPanel.querySelector('.summary-table tbody') : null;
+    if (!workloadBody) {
+        return;
+    }
+
+    function shiftHoursFromLabel(label) {
+        const key = String(label || '').trim().toLowerCase();
+        const fixed = {
+            'morning shift': 8,
+            'intermediate shift': 8,
+            'night shift': 8,
+            'home office': 8,
+            'business trip': 8,
+            'training': 8,
+            'admin day': 8,
+            'client meetings': 8,
+            'half day': 4,
+            'overtime': 0,
+            'on call': 0,
+        };
+        return fixed[key] ?? 8;
+    }
+
+    const statsByName = new Map();
+    employees.forEach(emp => {
+        const name = String(emp.name || '').trim();
+        if (!name) {
+            return;
+        }
+        statsByName.set(name, {name, shifts: 0, hours: 0});
+    });
+
+    const sortedCells = calendarCells
+        .slice()
+        .sort((a, b) => (a.dataset.date || '').localeCompare(b.dataset.date || ''));
+    sortedCells.forEach(cell => {
+        const assignmentChips = Array.from(cell.querySelectorAll('.day-chip-list .shift-chip')).filter(isCalendarAssignmentChip);
+        assignmentChips.forEach(chip => {
+            const rawText = String(chip.textContent || '');
+            const parts = rawText.split(':');
+            if (parts.length < 2) {
+                return;
+            }
+            const label = parts.shift().trim();
+            const namesText = parts.join(':').replace(/\(partial\)/gi, '').trim();
+            if (!namesText) {
+                return;
+            }
+            const hours = shiftHoursFromLabel(label);
+            const names = namesText.split(',').map(x => x.trim()).filter(Boolean);
+            names.forEach(name => {
+                if (!statsByName.has(name)) {
+                    statsByName.set(name, {name, shifts: 0, hours: 0});
+                }
+                const row = statsByName.get(name);
+                row.shifts += 1;
+                row.hours += hours;
+            });
+        });
+    });
+
+    const rows = Array.from(statsByName.values())
+        .sort((a, b) => {
+            if (b.hours !== a.hours) {
+                return b.hours - a.hours;
+            }
+            return a.name.localeCompare(b.name);
+        });
+
+    workloadBody.innerHTML = '';
+    rows.forEach(item => {
+        const row = document.createElement('tr');
+        row.innerHTML = `<td>${item.name}</td><td>${item.shifts}</td><td>${item.hours.toFixed(1)}</td>`;
+        workloadBody.appendChild(row);
+    });
+}
+
+function cleanupStatisticsTable() {
+    const panels = Array.from(document.querySelectorAll('.unit-section .panel'));
+    const statsPanel = panels.find(panel => {
+        const title = panel.querySelector('h3');
+        return title && String(title.textContent || '').trim().toLowerCase() === 'статистика';
+    });
+    const statsBody = statsPanel ? statsPanel.querySelector('.summary-table tbody') : null;
+    if (!statsBody) {
+        return;
+    }
+    Array.from(statsBody.querySelectorAll('tr')).forEach(row => {
+        const hasHeaderCell = !!row.querySelector('th');
+        const hasDataCell = !!row.querySelector('td');
+        if (!hasHeaderCell && hasDataCell) {
+            row.remove();
+        }
+    });
+}
+
+function refreshDynamicViews() {
+    buildEmployeeOptions();
+    updatePeopleCount();
+    renderNewEmployeeSchedule();
+    cleanupStatisticsTable();
+    updateWorkloadTableNames();
+}
+
+function registerEmployee(payload) {
+    const next = normalizeEmployee(payload);
+    if (!next.name || !next.username || !next.password) {
+        return {ok: false, message: 'Попълни име, потребител и парола.'};
+    }
+    if (!next.id) {
+        next.id = next.username;
+    }
+    if (!next.created_at) {
+        next.created_at = new Date().toISOString();
+    }
+    const duplicatedUser = employees.some(emp => emp.username.toLowerCase() === next.username.toLowerCase() || emp.id.toLowerCase() === next.id.toLowerCase());
+    if (duplicatedUser) {
+        return {ok: false, message: 'Този потребител вече съществува.'};
+    }
+    employees.push(next);
+    saveEmployees();
+    refreshDynamicViews();
+    return {ok: true, employee: next};
+}
+
+function validateLogin(username, password) {
+    if (username === adminUsername && password === adminPassword) {
+        return {username: adminUsername, name: 'Администратор', isAdmin: true};
+    }
+    const employee = employees.find(emp => emp.username.toLowerCase() === username.toLowerCase() || emp.id.toLowerCase() === username.toLowerCase() || emp.name.toLowerCase() === username.toLowerCase());
+    if (employee && password === employee.password) {
+        return {username: employee.id, name: employee.name, isAdmin: false};
+    }
+    return null;
+}
+
+function showLoginScreen() {
+    loginScreen.style.display = 'flex';
+    mainApp.classList.add('hidden');
+}
+
+function showMainApp(user) {
+    currentSessionUser = user;
+    const admin = isAdmin(user);
+    loginScreen.style.display = 'none';
+    mainApp.classList.remove('hidden');
+    if (adminPanel) {
+        adminPanel.style.display = admin ? 'block' : 'none';
+    }
+    if (submittedRequestsPanel) {
+        submittedRequestsPanel.style.display = admin ? 'block' : 'none';
+    }
+    if (requestPerson) {
+        refreshDynamicViews();
+        if (admin) {
+            requestPerson.disabled = false;
+            if (requestPersonField) {
+                requestPersonField.style.display = 'flex';
+            }
+        } else {
+            requestPerson.value = user.username;
+            requestPerson.disabled = true;
+            if (requestPersonField) {
+                requestPersonField.style.display = 'none';
+            }
+        }
+    }
+}
+
+function logout() {
+    sessionStorage.removeItem(currentUserKey);
+    currentSessionUser = null;
+    showLoginScreen();
+    loginUsername.value = '';
+    loginPassword.value = '';
+    loginError.textContent = '';
+}
+
+function forceRelogin() {
+    sessionStorage.removeItem(currentUserKey);
+    currentSessionUser = null;
+    showLoginScreen();
+    if (loginUsername) {
+        loginUsername.value = '';
+    }
+    if (loginPassword) {
+        loginPassword.value = '';
+        loginPassword.type = 'password';
+    }
+    if (loginShowPassword) {
+        loginShowPassword.checked = false;
+    }
+    if (loginError) {
+        loginError.textContent = '';
+    }
+}
+
+function ensureRegistrationBox() {
+    if (!loginBox || document.getElementById('registerBtn')) {
+        return;
+    }
+    const toggleBtn = document.createElement('button');
+    toggleBtn.className = 'btn btn-secondary';
+    toggleBtn.id = 'registerBtn';
+    toggleBtn.type = 'button';
+    toggleBtn.style.width = '100%';
+    toggleBtn.style.marginTop = '8px';
+    toggleBtn.textContent = 'Регистрация';
+    const box = document.createElement('div');
+    box.id = 'registerBox';
+    box.className = 'hidden';
+    box.style.marginTop = '12px';
+    box.innerHTML = ""
+        + "<div class='field'><label for='registerName'>Име</label><input id='registerName' type='text' placeholder='Име и фамилия'></div>"
+        + "<div class='field'><label for='registerUsername'>Потребител</label><input id='registerUsername' type='text' placeholder='username'></div>"
+        + "<div class='field'><label for='registerPassword'>Парола</label><input id='registerPassword' type='password' placeholder='Парола'></div>"
+        + "<div class='field'><label for='registerUnit'>Екип</label><input id='registerUnit' type='text' placeholder='Team Operations'></div>"
+        + "<button class='btn' id='registerSubmitBtn' type='button' style='width:100%;'>Създай акаунт</button>"
+        + "<div id='registerMsg' class='small' style='margin-top:10px;'></div>";
+    loginBox.appendChild(toggleBtn);
+    loginBox.appendChild(box);
+    toggleBtn.addEventListener('click', () => {
+        box.classList.toggle('hidden');
+    });
+    const registerSubmitBtn = document.getElementById('registerSubmitBtn');
+    registerSubmitBtn && registerSubmitBtn.addEventListener('click', () => {
+        const registerName = document.getElementById('registerName');
+        const registerUsername = document.getElementById('registerUsername');
+        const registerPassword = document.getElementById('registerPassword');
+        const registerUnit = document.getElementById('registerUnit');
+        const registerMsg = document.getElementById('registerMsg');
+        const result = registerEmployee({
+            id: (registerUsername && registerUsername.value ? registerUsername.value : '').trim().toLowerCase(),
+            name: (registerName && registerName.value ? registerName.value : '').trim(),
+            username: (registerUsername && registerUsername.value ? registerUsername.value : '').trim(),
+            password: (registerPassword && registerPassword.value ? registerPassword.value : '').trim(),
+            unit: (registerUnit && registerUnit.value ? registerUnit.value : '').trim() || 'Team Operations',
+        });
+        if (!registerMsg) {
+            return;
+        }
+        registerMsg.textContent = result.ok ? 'Регистрацията е успешна. Влез с новите данни.' : result.message;
+        registerMsg.style.color = result.ok ? '#166534' : '#b42318';
+        if (result.ok) {
+            if (registerName) registerName.value = '';
+            if (registerUsername) registerUsername.value = '';
+            if (registerPassword) registerPassword.value = '';
+            if (registerUnit) registerUnit.value = '';
+        }
+    });
+}
+
+loginBtn && loginBtn.addEventListener('click', () => {
+    const username = loginUsername.value.trim();
+    const password = loginPassword.value.trim();
+    if (!username || !password) {
+        loginError.textContent = 'Моля въведете потребителско име и парола.';
+        return;
+    }
+    const user = validateLogin(username, password);
+    if (!user) {
+        loginError.textContent = 'Невалидно потребителско име или парола.';
+        return;
+    }
+    setCurrentUser(user);
+    loginError.textContent = '';
+    showMainApp(user);
+    renderAllRequests();
+});
+
+loginShowPassword && loginShowPassword.addEventListener('change', () => {
+    if (!loginPassword) {
+        return;
+    }
+    loginPassword.type = loginShowPassword.checked ? 'text' : 'password';
+});
+
+headerLogoutBtn && headerLogoutBtn.addEventListener('click', () => {
+    logout();
+});
+
+forceRelogin();
+
+window.addEventListener('popstate', () => {
+    forceRelogin();
+});
+
+window.addEventListener('pageshow', (event) => {
+    if (event.persisted) {
+        forceRelogin();
+    }
+});
+
+const requestTypeLabels = {vacation: 'Vacation', sick: 'Sick Leave', business_trip: 'Business Trip', training: 'Training', remote: 'Remote Work'};
+const requestTypeColors = {vacation: '#FF8FA3', sick: '#FFB4A2', business_trip: '#D4A373', training: '#CDB4DB', remote: '#90E0EF'};
+const requestStatusLabels = {pending: 'Pending', approved: 'Approved', rejected: 'Rejected'};
+const requestStatusColors = {pending: '#f59e0b', approved: '#16a34a', rejected: '#6b7280'};
+const requestPerson = document.getElementById('requestPerson');
+const requestType = document.getElementById('requestType');
+const requestScope = document.getElementById('requestScope');
+const requestStart = document.getElementById('requestStart');
+const requestEnd = document.getElementById('requestEnd');
+const requestPriority = document.getElementById('requestPriority');
+const requestMode = document.getElementById('requestMode');
+const requestContact = document.getElementById('requestContact');
+const requestNote = document.getElementById('requestNote');
+const requestReason = document.getElementById('requestReason');
+const requestBtn = document.getElementById('requestBtn');
+const exportRequestsBtn = document.getElementById('exportRequestsBtn');
+const exportExcelBtn = document.getElementById('exportExcelBtn');
+const requestMsg = document.getElementById('requestMsg');
+const requestList = document.getElementById('requestList');
+const adminRequestList = document.getElementById('adminRequestList');
+const adminStats = document.getElementById('adminStats');
+const monthPrevBtn = document.getElementById('monthPrevBtn');
+const monthNextBtn = document.getElementById('monthNextBtn');
+const monthNavLabel = document.getElementById('monthNavLabel');
+const scheduleScroll = document.querySelector('.schedule-scroll');
+const monthBlocks = Array.from(document.querySelectorAll('.month-block'));
+const screenButtons = Array.from(document.querySelectorAll('[data-screen-target]'));
+const screens = Array.from(document.querySelectorAll('.screen'));
+const calendarCells = Array.from(document.querySelectorAll('td[data-date]'));
+const filterButtons = Array.from(document.querySelectorAll('[data-filter]'));
+const adminAddName = document.getElementById('adminAddName');
+const adminAddUsername = document.getElementById('adminAddUsername');
+const adminAddPassword = document.getElementById('adminAddPassword');
+const adminAddUnit = document.getElementById('adminAddUnit');
+const adminAddEmployeeBtn = document.getElementById('adminAddEmployeeBtn');
+const adminAddMsg = document.getElementById('adminAddMsg');
+
+let activeMonthIndex = 0;
+
+function updateMonthNavigator() {
+    if (!monthBlocks.length) {
+        return;
+    }
+    if (monthNavLabel) {
+        monthNavLabel.textContent = monthBlocks[activeMonthIndex]?.dataset.monthLabel || '';
+    }
+    if (monthPrevBtn) {
+        monthPrevBtn.disabled = activeMonthIndex <= 0;
+    }
+    if (monthNextBtn) {
+        monthNextBtn.disabled = activeMonthIndex >= monthBlocks.length - 1;
+    }
+}
+
+function scrollToMonth(index) {
+    if (!monthBlocks.length) {
+        return;
+    }
+    activeMonthIndex = Math.max(0, Math.min(index, monthBlocks.length - 1));
+    const target = monthBlocks[activeMonthIndex];
+    if (target && scheduleScroll) {
+        target.scrollIntoView({behavior: 'smooth', block: 'start'});
+    }
+    updateMonthNavigator();
+}
+
+if (monthPrevBtn) {
+    monthPrevBtn.addEventListener('click', () => scrollToMonth(activeMonthIndex - 1));
+}
+
+if (monthNextBtn) {
+    monthNextBtn.addEventListener('click', () => scrollToMonth(activeMonthIndex + 1));
+}
+
+function loadManualRequests() {
+    try {
+        const stored = localStorage.getItem(manualRequestKey);
+        if (stored) {
+            return JSON.parse(stored);
+        }
+    } catch (error) {
+        return Array.isArray(manualRequestSeed) ? manualRequestSeed.slice() : [];
+    }
+    return Array.isArray(manualRequestSeed) ? manualRequestSeed.slice() : [];
+}
+
+function saveManualRequests(requests) {
+    localStorage.setItem(manualRequestKey, JSON.stringify(requests));
+}
+
+function exportManualRequests(requests) {
+    const blob = new Blob([JSON.stringify(requests, null, 2)], {type: 'application/json;charset=utf-8'});
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = 'manual_requests.json';
+    anchor.click();
+    setTimeout(() => URL.revokeObjectURL(url), 0);
+}
+
+function toCsvLine(cells) {
+    return cells.map(cell => {
+        const text = String(cell ?? '');
+        if (text.includes(',') || text.includes('"') || text.includes('\\n')) {
+            return `"${text.replace(/"/g, '""')}"`;
+        }
+        return text;
+    }).join(',');
+}
+
+function exportExcelCsv() {
+    const lines = [];
+    lines.push(toCsvLine(['Employee ID', 'Name', 'Username', 'Unit']));
+    employees.forEach(emp => {
+        lines.push(toCsvLine([emp.id, emp.name, emp.username, emp.unit]));
+    });
+    lines.push('');
+    lines.push(toCsvLine(['Request ID', 'Employee', 'Unit', 'Type', 'Start', 'End', 'Status', 'Reason', 'Priority', 'Mode']));
+    loadManualRequests().forEach(req => {
+        lines.push(toCsvLine([
+            req.id,
+            req.personName || req.person_name || req.person_id,
+            req.unit_name || '',
+            requestTypeLabels[req.kind] || req.kind,
+            req.start,
+            req.end,
+            requestStatusLabels[req.status] || req.status,
+            req.reason || '',
+            req.priority || 'normal',
+            req.mode || 'planned',
+        ]));
+    });
+    const blob = new Blob([lines.join('\\n')], {type: 'text/csv;charset=utf-8;'});
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = 'planora_data_export.csv';
+    anchor.click();
+    setTimeout(() => URL.revokeObjectURL(url), 0);
+}
+
+function applyScreen(targetId) {
+    screens.forEach(screen => {
+        screen.classList.toggle('active', screen.id === targetId);
+    });
+    screenButtons.forEach(button => {
+        button.classList.toggle('active', button.dataset.screenTarget === targetId);
+    });
+}
+
+function formatRangeLabel(start, end) {
+    return start === end ? start : `${start} - ${end}`;
+}
+
+function sameOrBefore(a, b) {
+    return new Date(a) <= new Date(b);
+}
+
+function countApprovedVacationDays(dateKey) {
+    return loadManualRequests().filter(request => request.kind === 'vacation' && request.status === 'approved' && sameOrBefore(request.start, dateKey) && sameOrBefore(dateKey, request.end)).length;
+}
+
+function decisionForRequest(request) {
+    if (request.kind === 'remote') {
+        return 'approved';
+    }
+    if (request.scope === 'half_day_morning' || request.scope === 'half_day_afternoon') {
+        return 'approved';
+    }
+    let current = new Date(request.start);
+    const end = new Date(request.end);
+    while (current <= end) {
+        const dateKey = current.toISOString().slice(0, 10);
+        if (countApprovedVacationDays(dateKey) >= 2) {
+            return 'rejected';
+        }
+        current.setDate(current.getDate() + 1);
+    }
+    return 'approved';
+}
+
+function clearManualRequestChips() {
+    calendarCells.forEach(cell => {
+        cell.querySelectorAll('.manual-request-chip').forEach(chip => chip.remove());
+    });
+}
+
+function visibleRequests(requests, filterValue) {
+    if (filterValue === 'pending') {
+        return requests.filter(request => request.status === 'pending');
+    }
+    if (filterValue === 'approved') {
+        return requests.filter(request => request.status === 'approved');
+    }
+    if (filterValue === 'rejected') {
+        return requests.filter(request => request.status === 'rejected');
+    }
+    return requests;
+}
+
+function renderManualChips(requests) {
+    clearManualRequestChips();
+    requests.filter(request => request.status !== 'rejected').forEach(request => {
+        calendarCells.forEach(cell => {
+            const date = cell.dataset.date;
+            const chipList = cell.querySelector('.day-chip-list');
+            if (!chipList || !sameOrBefore(request.start, date) || !sameOrBefore(date, request.end)) {
+                return;
+            }
+            const chip = document.createElement('div');
+            chip.className = 'shift-chip manual-request-chip';
+            chip.style.background = requestStatusColors[request.status] || requestTypeColors[request.kind] || '#8ECAE6';
+            chip.textContent = `${requestStatusLabels[request.status] || request.status}: ${request.personName} - ${requestTypeLabels[request.kind] || request.kind}`;
+            chipList.appendChild(chip);
+        });
+    });
+}
+
+function renderSummary(requests) {
+    if (!adminStats) {
+        return;
+    }
+    const pendingCount = requests.filter(request => request.status === 'pending').length;
+    const approvedCount = requests.filter(request => request.status === 'approved').length;
+    const rejectedCount = requests.filter(request => request.status === 'rejected').length;
+    adminStats.textContent = `Чакащи: ${pendingCount} · Одобрени: ${approvedCount} · Отказани: ${rejectedCount}`;
+}
+
+function renderRequestCard(request, index, requests, showActions) {
+    const item = document.createElement('div');
+    item.className = 'request-item';
+    const title = document.createElement('div');
+    title.className = 'request-item-title';
+    title.textContent = `${request.personName} - ${requestTypeLabels[request.kind] || request.kind}`;
+    const badge = document.createElement('span');
+    badge.className = `request-badge ${request.status}`;
+    badge.textContent = requestStatusLabels[request.status] || request.status;
+    const meta = document.createElement('div');
+    meta.className = 'request-item-meta';
+    meta.textContent = `${request.unit_name || ''} · ${formatRangeLabel(request.start, request.end)}${request.reason ? ` · ${request.reason}` : ''}`;
+    const row = document.createElement('div');
+    row.style.display = 'flex';
+    row.style.justifyContent = 'space-between';
+    row.style.gap = '12px';
+    row.style.alignItems = 'center';
+    row.appendChild(title);
+    row.appendChild(badge);
+    item.appendChild(row);
+    item.appendChild(meta);
+    if (showActions) {
+            const actions = document.createElement('div');
+            actions.className = 'request-actions';
+        const approveBtn = document.createElement('button');
+        approveBtn.className = 'btn';
+        approveBtn.type = 'button';
+        approveBtn.textContent = 'Approve';
+        approveBtn.addEventListener('click', () => updateRequest(index, 'approved'));
+        const rejectBtn = document.createElement('button');
+        rejectBtn.className = 'btn btn-danger';
+        rejectBtn.type = 'button';
+        rejectBtn.textContent = 'Reject';
+        rejectBtn.addEventListener('click', () => updateRequest(index, 'rejected'));
+        actions.appendChild(approveBtn);
+        actions.appendChild(rejectBtn);
+        const removeBtn = document.createElement('button');
+        removeBtn.className = 'btn btn-secondary';
+        removeBtn.type = 'button';
+        removeBtn.textContent = 'Изтрий';
+        removeBtn.addEventListener('click', () => {
+            const updated = loadManualRequests().filter((_, requestIndex) => requestIndex !== index);
+            saveManualRequests(updated);
+            renderAllRequests();
+        });
+        actions.appendChild(removeBtn);
+        item.appendChild(actions);
+    }
+    return item;
+}
+
+function renderAllRequests(activeFilter = 'all') {
+    const requests = loadManualRequests();
+    saveManualRequests(requests);
+    renderSummary(requests);
+    renderManualChips(requests);
+    if (requestList) {
+        const userRequests = visibleRequests(requests, activeFilter);
+        requestList.innerHTML = '';
+        if (!userRequests.length) {
+            requestList.innerHTML = '<div class="small">Няма подадени заявки.</div>';
+        } else {
+            userRequests.forEach((request, index) => requestList.appendChild(renderRequestCard(request, requests.indexOf(request), requests, false)));
+        }
+    }
+    if (adminRequestList) {
+        const adminRequests = visibleRequests(requests, activeFilter);
+        adminRequestList.innerHTML = '';
+        if (!adminRequests.length) {
+            adminRequestList.innerHTML = '<div class="small">Няма заявки за избрания филтър.</div>';
+        } else {
+            adminRequests.forEach((request) => adminRequestList.appendChild(renderRequestCard(request, requests.indexOf(request), requests, true)));
+        }
+    }
+}
+
+function updateRequest(index, status) {
+    const requests = loadManualRequests();
+    const request = requests[index];
+    if (!request) {
+        return;
+    }
+    request.status = status;
+    request.reviewed_by = 'admin';
+    request.reviewed_at = new Date().toISOString();
+    saveManualRequests(requests);
+    renderAllRequests(document.querySelector('[data-filter].active')?.dataset.filter || 'all');
+}
+
+requestBtn && requestBtn.addEventListener('click', () => {
+    const selectedPersonId = (!currentSessionUser || isAdmin(currentSessionUser)) ? requestPerson.value : currentSessionUser.username;
+    const person = employees.find(item => item.id === selectedPersonId);
+    const kind = requestType.value;
+    const scope = requestScope.value;
+    const start = requestStart.value;
+    const end = scope === 'custom' ? (requestEnd.value || start) : start;
+    const reason = requestReason.value.trim();
+    const note = requestNote.value.trim();
+    const contact = requestContact.value.trim();
+    const priority = requestPriority.value;
+    const mode = requestMode.value;
+    if (!person || !start) {
+        requestMsg.textContent = 'Select an employee and start date.';
+        requestMsg.style.color = '#b42318';
+        return;
+    }
+    if (scope === 'custom' && !requestEnd.value) {
+        requestMsg.textContent = 'For a custom range, select an end date too.';
+        requestMsg.style.color = '#b42318';
+        return;
+    }
+    if (new Date(end) < new Date(start)) {
+        requestMsg.textContent = 'The end date must be after the start date.';
+        requestMsg.style.color = '#b42318';
+        return;
+    }
+    if (scope !== 'custom') {
+        requestEnd.value = start;
+    }
+    const request = {
+        id: `mr-${Date.now()}`,
+        person_id: person.id,
+        personName: person.name,
+        person_name: person.name,
+        unit_name: person.unit || '',
+        kind,
+        scope,
+        priority,
+        mode,
+        contact,
+        note,
+        start,
+        end,
+        reason,
+        status: 'pending',
+        reviewed_by: null,
+        reviewed_at: null,
+    };
+    request.status = decisionForRequest(request);
+    const requests = loadManualRequests();
+    requests.push(request);
+    saveManualRequests(requests);
+    requestMsg.textContent = request.status === 'approved' ? 'The request was approved automatically.' : 'The request was saved and is waiting for review.';
+    requestMsg.style.color = '#166534';
+    requestReason.value = '';
+    requestNote.value = '';
+    requestContact.value = '';
+    renderAllRequests(document.querySelector('[data-filter].active')?.dataset.filter || 'all');
+});
+
+exportRequestsBtn && exportRequestsBtn.addEventListener('click', () => exportManualRequests(loadManualRequests()));
+exportExcelBtn && exportExcelBtn.addEventListener('click', () => exportExcelCsv());
+adminAddEmployeeBtn && adminAddEmployeeBtn.addEventListener('click', () => {
+    const result = registerEmployee({
+        id: (adminAddUsername && adminAddUsername.value ? adminAddUsername.value : '').trim().toLowerCase(),
+        name: (adminAddName && adminAddName.value ? adminAddName.value : '').trim(),
+        username: (adminAddUsername && adminAddUsername.value ? adminAddUsername.value : '').trim(),
+        password: (adminAddPassword && adminAddPassword.value ? adminAddPassword.value : '').trim(),
+        unit: (adminAddUnit && adminAddUnit.value ? adminAddUnit.value : '').trim() || 'Team Operations',
+    });
+    if (!adminAddMsg) {
+        return;
+    }
+    adminAddMsg.textContent = result.ok ? 'Служителят е добавен успешно.' : result.message;
+    adminAddMsg.style.color = result.ok ? '#166534' : '#b42318';
+    if (result.ok) {
+        if (adminAddName) adminAddName.value = '';
+        if (adminAddUsername) adminAddUsername.value = '';
+        if (adminAddPassword) adminAddPassword.value = '';
+        if (adminAddUnit) adminAddUnit.value = '';
+    }
+});
+screenButtons.forEach(button => {
+    button.addEventListener('click', () => applyScreen(button.dataset.screenTarget || 'calendarScreen'));
+});
+filterButtons.forEach(button => {
+    button.addEventListener('click', () => {
+        filterButtons.forEach(other => other.classList.remove('active'));
+        button.classList.add('active');
+        renderAllRequests(button.dataset.filter || 'all');
+    });
+});
+
+loadEmployees();
+refreshDynamicViews();
+ensureRegistrationBox();
+applyScreen('calendarScreen');
+updateMonthNavigator();
+scrollToMonth(0);
+renderAllRequests('all');
+</script>
+"""
+        return script_template.replace("__EMPLOYEES__", employees_json).replace("__REQUESTS__", manual_requests_json)
+
+    def save_html(self, path: str) -> None:
+        html_text = self.to_html()
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(html_text)
+
+
+if __name__ == "__main__":
+    sample_calendar = Calendar()
+    base_dir = os.path.dirname(os.path.abspath(__file__))
+    report_date = date(REPORT_YEAR, REPORT_MONTH, 1)
+    month_start, month_end = month_bounds(report_date)
+    staff_members = [
+        Person(id="p1", name="Alice", unit=UNIT_NAME, username="Alice", password="Aa123456", birthday=date(REPORT_YEAR, month_start.month, 11)),
+        Person(id="p2", name="Bob", unit=UNIT_NAME, username="Bob", password="Bb123456", birthday=date(REPORT_YEAR, month_start.month, 23), leaves=[Leave(start=month_start + timedelta(days=8), end=month_start + timedelta(days=10), reason="summer leave", kind="vacation")]),
+        Person(id="p3", name="Cara", unit=UNIT_NAME, username="Cara", password="Cc123456", birthday=date(REPORT_YEAR, month_start.month, 18), leaves=[Leave(start=month_start + timedelta(days=14), end=month_start + timedelta(days=14), reason="flu", kind="sick")]),
+        Person(id="p4", name="Daniel", unit=UNIT_NAME, username="Daniel", password="Dd123456", birthday=date(REPORT_YEAR, month_start.month, 29), leaves=[Leave(start=month_start + timedelta(days=19), end=month_start + timedelta(days=19), reason="company event", kind="event")]),
+        Person(id="p5", name="Eva", unit=UNIT_NAME, username="Eva", password="Ee123456", birthday=date(REPORT_YEAR, month_start.month, 5)),
+        Person(id="p6", name="Filip", unit=UNIT_NAME, username="Filip", password="Ff123456", birthday=date(REPORT_YEAR, month_start.month, 7)),
+        Person(id="p7", name="Gina", unit=UNIT_NAME, username="Gina", password="Gg123456", birthday=date(REPORT_YEAR, month_start.month, 13)),
+        Person(id="p8", name="Hristo", unit=UNIT_NAME, username="Hristo", password="Hh123456", birthday=date(REPORT_YEAR, month_start.month, 21)),
+        Person(id="p9", name="Iva", unit=UNIT_NAME, username="Iva", password="Ii123456", birthday=date(REPORT_YEAR, month_start.month, 25)),
+        Person(id="p10", name="Joro", unit=UNIT_NAME, username="Joro", password="Jj123456", birthday=date(REPORT_YEAR, month_start.month, 30)),
+    ]
+    unit = UnitSchedule(unit_name=UNIT_NAME)
+    unit.add_people(staff_members)
+    unit.shifts = list(WORK_SHIFT_SLOTS)
+    unit.monthly_min_hours_per_person = None
+    unit.max_people_on_vacation_per_day = 2
+    unit.shift_definitions["Morning Shift"] = ShiftDefinition(name="Morning Shift", start_time="07:00", end_time="15:00", label="Morning Shift", color="#f5d547", capacity=2)
+    unit.shift_definitions["Intermediate Shift"] = ShiftDefinition(name="Intermediate Shift", start_time="11:00", end_time="19:00", label="Intermediate Shift", color="#79d26a", capacity=2)
+    unit.shift_definitions["Night Shift"] = ShiftDefinition(name="Night Shift", start_time="15:00", end_time="23:00", label="Night Shift", color="#5aa2ff", capacity=2)
+    sample_calendar.add_unit(unit)
+    sample_calendar.holidays = [month_start + timedelta(days=2), month_start + timedelta(days=16)]
+    start = month_start
+    end = month_end
+    sample_calendar.assign_range_all_units(start, end)
+    for name, u in sample_calendar.units.items():
+        print(name)
+        for row in u.render_table():
+            print(row)
+    sample_calendar.save(os.path.join(base_dir, "sample_schedule.json"))
+    html_path = os.path.join(base_dir, "sample_schedule_month.html")
+    sample_calendar.save_html(html_path)
+    csv_path = os.path.join(base_dir, "sample_schedule_excel.csv")
+    csv_export_error = None
+    try:
+        sample_calendar.save_excel_csv(csv_path)
+    except PermissionError as err:
+        csv_export_error = err
+    home_html_path = os.path.join(os.path.expanduser("~"), "sample_schedule.html")
+    sample_calendar.save_html(home_html_path)
+    try:
+        abs_path = os.path.abspath(html_path)
+        file_url = "file:///" + abs_path.replace("\\", "/")
+        webbrowser.open(file_url)
+        if csv_export_error:
+            print(f"Saved HTML schedule to {abs_path}, copied to {home_html_path}, opened in browser: {file_url}. CSV export skipped because file is in use: {csv_export_error}")
+        else:
+            print(f"Saved HTML schedule to {abs_path}, CSV export to {csv_path}, copied to {home_html_path}, and opened in browser: {file_url}")
+    except Exception as e:
+        if csv_export_error:
+            print(f"Saved HTML schedule to {os.path.abspath(html_path)} and copied to {home_html_path}. CSV export skipped because file is in use: {csv_export_error}. Could not open automatically: {e}")
+        else:
+            print(f"Saved HTML schedule to {os.path.abspath(html_path)}, CSV export to {csv_path}, and copied to {home_html_path} (could not open automatically: {e})")
+        
